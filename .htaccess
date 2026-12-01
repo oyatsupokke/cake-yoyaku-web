@@ -47,6 +47,16 @@ RewriteRule ^([a-z0-9][a-z0-9-]{0,48})/?$ reserve/index.html [L]
   Header always set X-Robots-Tag "noindex, nofollow" "expr=%{THE_REQUEST} =~ m#^[A-Z]+ /admin/#"
 </IfModule>
 
+# HTML（店の予約ページ・管理画面など）は毎回、新しいかをサーバーに確かめさせる（2026-12-01）。
+# Cache-Control が無いと、ブラウザが古いHTMLを使い続け、公開後も古い app.js?v=… を読むことがあった
+# （maru's cake の見本で、公開済みの「黒まで届くスライダー」が古いパステルのスライダーのまま見えた）。
+# app.js などは ?v=… で毎回変わるので、HTMLだけ確かめれば最新になる。変わっていなければ 304 で軽い。
+<IfModule mod_headers.c>
+  <FilesMatch "\.html$">
+    Header always set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>
+
 # 画像は別のサイトからも読めるようにする（2026-10-11）。予約ページのプレビューは画像を crossOrigin="anonymous" で
 # 読んで canvas に重ねるため、この許可が無いと旧URL（oyatsupokke.github.io）から開いたページで cakebook.jp の絵が出ない。
 # 公開してよい静的な画像だけが対象（店がアップした画像は Supabase Storage 側で、ここは通らない）。

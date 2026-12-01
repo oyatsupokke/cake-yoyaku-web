@@ -391,6 +391,7 @@ async function loadOrders() {
     orders.push(...page.map(normalizeOrder));
     if (page.length < 500) break;
   }
+  await attachPendingQuotes(orders);
   state.orders = query ? orders.filter((o) => matchesOrderSearch(o, query)) : orders;
   if (query) {
     renderPickup();
@@ -538,7 +539,7 @@ function renderPickup() {
         ${(o.order_previews || []).length ? `<button type="button" class="order-thumb" aria-label="デザインイメージを大きく見る"></button>` : ""}
         <span class="order-total">${yen(o.quote?.amount ?? o.total_amount)}${reviewPending(o) ? "（未確定）" : ""}</span>
         <span class="status-badge st-${o.status}">${STATUS[o.status]}</span>
-        ${REVIEW[o.review_state] ? `<span class="status-badge st-image">${REVIEW[o.review_state]}${o.review_state==='quoted' && new Date(o.quote?.expires_at)<=new Date() ? '・回答期限切れ' : ''}</span>` : ""}
+        ${REVIEW[o.review_state] ? `<span class="status-badge st-image">${REVIEW[o.review_state]}${o.review_state==='quoted' && new Date(o.quote?.expires_at)<=new Date() ? '・回答期限切れ' : ''}${o.pending ? (new Date(o.pending.expires_at)<=new Date() ? '・変更の回答期限切れ' : '・変更の承諾待ち') : ''}</span>` : ""}
         ${pendingChange(o) ? `<span class="status-badge st-change">修正のお願いあり</span>` : ""}
         ${legacyOrder(o) ? `<span class="status-badge st-legacy" title="旧予約フォーム（SELECTTYPE）で受けたご予約">旧フォーム</span>`
           : o.created_via === "staff" ? `<span class="status-badge st-staff">電話</span>` : ""}
@@ -1078,10 +1079,23 @@ function renderRefundBox(el, o) {
     await loadOrders();
   });
 }
+/* 承諾済みの予約に出し直した見積もり（お客様の承諾待ち）を、予約に付ける（2026-12-01）。
+ * 予約の読み込みに埋め込まず別に読む＝列がまだ無いDB・読み込み失敗でも、予約一覧そのものは出る */
+async function attachPendingQuotes(orders) {
+  const ids = [...new Set(orders.map((o) => o.pending_quote_id).filter(Boolean))];
+  for (const o of orders) o.pending = null;
+  if (!ids.length) return;
+  try {
+    const rows = await api("GET", `/rest/v1/order_quotes?tenant_id=eq.${state.tenantId}&id=in.(${ids.join(",")})&select=*`);
+    const byId = new Map((rows || []).map((q) => [q.id, q]));
+    for (const o of orders) o.pending = byId.get(o.pending_quote_id) || null;
+  } catch { /* 出し直しの表示だけあきらめる */ }
+}
 /* お客様からの「修正のお願い」のうち、今の見積もりに対するもの（お店が作り直すまで残る・2026-10-20） */
 function pendingChange(o) {
-  if (o.review_state !== 'quoted' || !o.current_quote_id) return null;
-  return (o.change_requests || []).find(r => r.quote_id === o.current_quote_id) || null;
+  const id = o.pending ? o.pending.id : (o.review_state === 'quoted' ? o.current_quote_id : null);
+  if (!id) return null;
+  return (o.change_requests || []).find(r => r.quote_id === id) || null;
 }
 function renderQuoteEditor(el,o) {
   const box = document.createElement('div'); box.className = 'confirm-box quote-editor';
@@ -1097,14 +1111,17 @@ function renderQuoteEditor(el,o) {
     p.append(kv('直してほしいところ', (ch.reasons || []).join('・')));
     if (ch.comment) p.append(kv('ひとこと', ch.comment));
     if ((ch.images || []).length) p.append(kv('写真', `${ch.images.length}枚（下の「添付画像」）`));
-    p.append(mk('p', 'qv-foot', '↓ 下の「お見積もりを作り直して送る」で直して、もう一度送ってください。'));
+    p.append(mk('p', 'qv-foot', o.pending ? '↓ 下の「変更後のお見積もりを作り直して送り直す」で直して、もう一度送ってください。（ご予約は前に確定した内容のままです）' : '↓ 下の「お見積もりを作り直して送る」で直して、もう一度送ってください。'));
     box.appendChild(p);
   }
-  if (q) {
-    const v = mk('div', 'quote-view');
+  // 承諾済みの予約に出し直した見積もり（お客様の承諾待ち）。承諾されるまで、ご予約は下の「今のお見積もり」のまま（2026-12-01）
+  const pend = o.review_state === 'accepted' ? o.pending : null;
+  const showQuote = (q, ch, isPending) => {
+    const v = mk('div', isPending ? 'quote-view quote-view-pending' : 'quote-view');
     const head = mk('div', 'qv-head');
-    head.append(mk('p', 'qv-title', `今のお見積もり（${q.revision}回目）`));
-    head.append(mk('span', q.accepted_at ? 'qv-state qv-ok' : 'qv-state qv-wait', q.accepted_at ? `承諾済み ${when(q.accepted_at)}` : '未承諾・製造に進めないでください'));
+    head.append(mk('p', 'qv-title', isPending ? `変更後のお見積もり（${q.revision}回目）` : `今のお見積もり（${q.revision}回目）`));
+    head.append(mk('span', q.accepted_at ? 'qv-state qv-ok' : 'qv-state qv-wait', q.accepted_at ? `承諾済み ${when(q.accepted_at)}`
+      : isPending ? (new Date(q.expires_at) <= new Date() ? '回答期限切れ・ご予約は前の内容のまま' : 'お客様の承諾待ち・ご予約は前の内容のまま') : '未承諾・製造に進めないでください'));
     v.append(head);
     if (Array.isArray(q.items)) {
       const t = mk('div', 'qv-lines');
@@ -1136,7 +1153,25 @@ function renderQuoteEditor(el,o) {
     }
     if (!q.accepted_at) v.append(kv('回答期限', new Date(q.expires_at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' })));
     box.appendChild(v);
+    return v;
+  };
+  if (pend) {
+    const v = showQuote(pend, ch, true);
+    const wd = mk('button', 'btn-secondary requote-withdraw', 'この変更を取り下げる');
+    wd.type = 'button';
+    wd.onclick = async () => {
+      if (!confirm('変更後のお見積もりを取り下げますか？\nご予約は、前に確定した内容と金額のままです。（お客様へのメールは送りません）')) return;
+      wd.disabled = true;
+      try {
+        const r = await api('POST', '/rest/v1/rpc/fn_withdraw_requote', { p_order: o.id, p_quote: pend.id });
+        if (!r.ok) throw new Error(r.message);
+        toast('変更後のお見積もりを取り下げました');
+        await loadOrders();
+      } catch (e) { toast(e.message); wd.disabled = false; }
+    };
+    v.append(wd);
   }
+  if (q) showQuote(q, pend ? null : ch, false);
   // SELECTTYPEから移した承認待ち（見積もりの話ではない）。旧側で承認したら、ここで確定にするだけ（2026-09-30）
   if (!q && o.review_state === 'requested' && o.status === 'new' && String(o.internal_memo || '').startsWith('SELECTTYPE')) {
     const p = document.createElement('p');
@@ -1157,25 +1192,37 @@ function renderQuoteEditor(el,o) {
     el.appendChild(box);
     return;
   }
-  if (reviewPending(o) && o.status !== 'canceled') {
+  const requote = o.review_state === 'accepted' && !!q && ['new', 'confirmed', 'in_production'].includes(o.status);
+  if ((reviewPending(o) && o.status !== 'canceled') || requote) {
+    // 承諾済みの作り直し：確定した内訳（回答で足された金額も1行ずつ）をもとに直す。質問は入れ直す
+    const seed = !requote ? q : pend || {
+      items: Array.isArray(q.items)
+        ? [...q.items,
+            ...(q.answers || []).map(a => a.amount ? { label: `${a.answer}（ご回答）`.slice(0, 100), amount: a.amount } : { label: `${a.question} → ${a.answer}`.slice(0, 100), amount: null }),
+            ...((q.customer_comment || '').trim() ? [{ label: `お客様のひとこと：${q.customer_comment.trim()}`.slice(0, 100), amount: null }] : [])]
+        : [{ label: '確定した内容', amount: q.amount }],
+      note: q.note ?? (Array.isArray(q.items) ? '' : q.description), questions: [], shop_message: '',
+    };
     // 見積もりは内訳（1行ずつ）＋仕上がりの条件＋お客様への質問（選ぶ／自由に書く・選択肢に金額）（2026-10-20 まりほ要望）
     const form = document.createElement('form'); form.className = 'quote-form';
     const first = (o.order_items || [])[0];
     const base = first ? `${first.product_name_snapshot || 'ケーキ'} ${first.variant_label_snapshot || ''}（予約時の選択分）`.replace(/\s+（/, '（') : '予約時の選択分';
-    const items = Array.isArray(q?.items) && q.items.length ? q.items : [{ label: base, amount: o.total_amount }];
-    const questions = Array.isArray(q?.questions) ? q.questions : [];
-    form.innerHTML = `<p class="qv-title">${q ? 'お見積もりを作り直して送る' : 'お見積もりを作って送る'}</p><p>追加希望を確認し、内訳と税込総額をお客様へ提示します。承諾前も枠は仮押さえ中です。回答期限が過ぎても自動キャンセルされません。</p>
+    const items = Array.isArray(seed?.items) && seed.items.length ? seed.items : [{ label: base, amount: o.total_amount }];
+    const questions = Array.isArray(seed?.questions) ? seed.questions : [];
+    form.innerHTML = `<p class="qv-title">${requote ? '内容・金額を変更して、お見積もりを送り直す' : q ? 'お見積もりを作り直して送る' : 'お見積もりを作って送る'}</p><p>${requote
+        ? 'お客様がもう一度承諾するまで、ご予約は前に確定した内容と金額のままです（製造数もそのまま）。承諾されると、新しい内容と金額に置き換わります。'
+        : '追加希望を確認し、内訳と税込総額をお客様へ提示します。承諾前も枠は仮押さえ中です。回答期限が過ぎても自動キャンセルされません。'}</p>
       <p class="field-label">お見積もりの内訳（1行ずつ・税込）</p>
       <div class="qi-rows"></div>
       <button type="button" class="btn-secondary qi-add">＋ 行を足す</button>
       <p class="qi-total"></p>
-      <label class="field">お客様へのひとこと（任意）<textarea class="quote-shopmsg" rows="2" maxlength="1000" placeholder="例：ハイビスカスを1輪にして調整しました">${esc(q?.shop_message || '')}</textarea></label>
-      <label class="field">仕上がりの条件・補足（任意）<textarea class="quote-description" rows="3" maxlength="2000" placeholder="例：手作りのため、色味や形はイメージと多少異なる場合がございます">${esc(q?.note ?? (Array.isArray(q?.items) ? '' : (q?.description || '')))}</textarea></label>
+      <label class="field">お客様へのひとこと（任意）<textarea class="quote-shopmsg" rows="2" maxlength="1000" placeholder="例：ハイビスカスを1輪にして調整しました">${esc(seed?.shop_message || '')}</textarea></label>
+      <label class="field">仕上がりの条件・補足（任意）<textarea class="quote-description" rows="3" maxlength="2000" placeholder="例：手作りのため、色味や形はイメージと多少異なる場合がございます">${esc(seed?.note ?? (Array.isArray(seed?.items) ? '' : (seed?.description || '')))}</textarea></label>
       <p class="field-label">お客様への質問（任意）<small>お客様は答えないと確定できません。「選ぶ」の選択肢に金額を入れると、選んだ分が合計に足されます。</small></p>
       <div class="qq-list"></div>
       <button type="button" class="btn-secondary qq-add">＋ 質問を足す</button>
       <label class="field">回答期限（この端末の時刻）<input class="quote-expiry" type="datetime-local" required></label>
-      <button class="btn-primary" type="submit">${q ? '見積もりを更新してメールで案内' : '見積もりをメールで案内'}</button><p class="quote-error error" role="status"></p>`;
+      <button class="btn-primary" type="submit">${requote ? '変更後の見積もりをメールで案内' : q ? '見積もりを更新してメールで案内' : '見積もりをメールで案内'}</button><p class="quote-error error" role="status"></p>`;
     const rows = form.querySelector('.qi-rows'), qlist = form.querySelector('.qq-list');
     const total = () => [...rows.querySelectorAll('.qi-row')].reduce((n, r) => n + (Number(r.querySelector('.qi-amount').value) || 0), 0);
     const showTotal = () => { form.querySelector('.qi-total').textContent = `ケーキ全体の税込総額：${yen(total())}`; };
@@ -1269,15 +1316,22 @@ function renderQuoteEditor(el,o) {
       const description = form.querySelector('.quote-description').value.trim();
       const expiry = new Date(form.querySelector('.quote-expiry').value);
       const preview = itemsOut.map(it => `・${it.label}${it.amount == null ? '' : '　' + yen(it.amount)}`).join('\n') + (qs.length ? `\n\n質問：\n${qs.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}` : '');
-      if (!confirm(`税込総額 ${yen(amount)}${qs.some(x => (x.choices || []).some(c => c.amount)) ? '（お客様の回答で変わります）' : ''}\n回答期限 ${expiry.toLocaleString('ja-JP')}\n\n${preview}\n\nこの内容をお客様へメールで案内しますか？`)) return;
+      if (!confirm(`税込総額 ${yen(amount)}${qs.some(x => (x.choices || []).some(c => c.amount)) ? '（お客様の回答で変わります）' : ''}\n回答期限 ${expiry.toLocaleString('ja-JP')}\n\n${preview}\n\n${requote ? 'この変更をお客様へメールで案内しますか？\n（承諾されるまで、ご予約は前の内容のままです）' : 'この内容をお客様へメールで案内しますか？'}`)) return;
       const button = form.querySelector('button[type=submit]'); button.disabled = true;
       try {
-        const r = await api('POST','/rest/v1/rpc/fn_issue_order_quote',{p_order:o.id,p_amount:amount,p_description:description,p_expires_at:expiry.toISOString(),p_expected_quote:o.current_quote_id || null,p_items:itemsOut,p_questions:qs.length ? qs : null,p_shop_message:form.querySelector('.quote-shopmsg').value.trim() || null});
+        const r = await api('POST','/rest/v1/rpc/fn_issue_order_quote',{p_order:o.id,p_amount:amount,p_description:description,p_expires_at:expiry.toISOString(),p_expected_quote:(requote ? pend?.id : o.current_quote_id) || null,p_items:itemsOut,p_questions:qs.length ? qs : null,p_shop_message:form.querySelector('.quote-shopmsg').value.trim() || null});
         if (!r.ok) throw new Error(r.message);
         toast('見積もりを保存し、メール送信を受け付けました');
         await loadOrders();
       } catch (error) {err.textContent=error.message;button.disabled=false;}
     };
+    if (requote) {
+      const open = mk('button', 'btn-secondary requote-open', pend ? '変更後のお見積もりを作り直して送り直す' : '内容・金額を変更する（お見積もりを送り直す）');
+      open.type = 'button';
+      form.hidden = true;
+      open.onclick = () => { form.hidden = false; open.hidden = true; form.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); };
+      box.appendChild(open);
+    }
     box.appendChild(form);
   }
   el.appendChild(box);
@@ -1337,6 +1391,8 @@ async function loadKitchenRange() {
       if (generation !== kitchenGeneration || tenant !== state.tenantId || !$("kitchen-range-mode").checked) return;
       orders.push(...page.map(normalizeOrder)); if (page.length < 500) break;
     }
+    await attachPendingQuotes(orders);
+    if (generation !== kitchenGeneration || tenant !== state.tenantId || !$("kitchen-range-mode").checked) return;
     kitchenRange = {from, to, orders}; renderKitchen(); renderPickup();
     $("btn-print").disabled = false;
   } catch {

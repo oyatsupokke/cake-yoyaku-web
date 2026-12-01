@@ -568,3 +568,6 @@ label.pick .pick-sample { flex: 0 0 auto; margin: -4px 0; }
 .ship-addr-row .ship-pref-label { flex: none; font-weight: normal; }
 .ship-addr-row input { flex: 1 1 auto; min-width: 0; }
 .delivery-note { white-space: pre-line; margin-top: 8px; }
+
+/* 承諾済みの予約に届いた「変更のお見積もり」（2026-12-01）。確定済みの内容と見分ける */
+.quote-box.quote-box-requote { border-color: #e0a84a; background: #fffaf0; margin-top: 18px; }

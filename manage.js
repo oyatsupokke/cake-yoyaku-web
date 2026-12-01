@@ -266,6 +266,7 @@ function renderOrder() {
   const chip = $("status-chip");
   chip.textContent = o.status === 'canceled' ? STATUS_LABEL[o.status] : ({requested:'追加希望の確認待ち・予約未確定',quoted:'見積もりへの承諾待ち・予約未確定',accepted:'追加希望・予約確定'}[o.review_state] || STATUS_LABEL[o.status] || o.status);
   if (cardUnpaid(o)) chip.textContent = "お支払い待ち";
+  else if (state.pendingQuote && o.status !== 'canceled') chip.textContent = '予約確定・変更のご確認待ち';
   chip.classList.toggle("canceled", o.status === "canceled");
 
   const rows = [];
@@ -341,6 +342,16 @@ function renderOrder() {
     p.className = "action-hint"; p.textContent = "事前のお支払いは受取日の前日までです。受取時に店頭でお支払いください。";
     list.appendChild(p);
   }
+  // 承諾済みの予約にお店が出し直した見積もり：確定する・修正をお願いする・いまのままにする（2026-12-01）。
+  // いまのご予約（上の箱）は、承諾するまで前に確定した内容のまま
+  if (state.pendingQuote && o.status !== 'canceled') {
+    const po = { ...o, quote: state.pendingQuote, review_state: 'quoted', _requote: true };
+    renderQuote(po, list, btn);
+    renderChangeRequest(po, list);
+    btn('いまの内容のままにする', 'btn-secondary', '変更しません。ご予約は、前に確定した内容と金額のままです。', async () => {
+      if (confirm('変更後のお見積もりを見送って、いまのご予約内容のままにしますか？')) await quoteAction('fn_decline_requote', { p_token: TOKEN, p_quote: state.pendingQuote.id });
+    });
+  }
   if (allowed.slot)
     btn("受取日時を変更する", "btn-secondary", `${deadlines.slot}受け付けています`, openSlotView);
   if (allowed.content)
@@ -409,10 +420,12 @@ function renderOrder() {
 function renderQuote(o, list, btn) {
   const q = o.quote, el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const box = el('div', 'confirm-box quote-box');
-  box.append(el('h3', null, q.revision > 1 ? 'お見積もり（更新）' : 'お見積もり'));
+  box.append(el('h3', null, o._requote ? 'ご予約内容の変更のお見積もり' : q.revision > 1 ? 'お見積もり（更新）' : 'お見積もり'));
+  if (o._requote) box.classList.add('quote-box-requote');
   const asking = o.review_state === 'quoted';
   let acceptBtn = null;
-  if (asking) box.append(el('p', 'quote-lead', q.revision > 1 ? 'お見積もりを作り直してお送りしました。内容と金額をご確認ください。' : 'ご希望のデザインについて、お見積もりをお送りしました。内容と金額をご確認ください。'));
+  if (o._requote) box.append(el('p', 'quote-lead', `お店から、ご予約内容の変更のお見積もりが届いています。いまのご予約は、前に確定した内容と金額（${yen(q.current_amount)}）のまま有効です。`));
+  else if (asking) box.append(el('p', 'quote-lead', q.revision > 1 ? 'お見積もりを作り直してお送りしました。内容と金額をご確認ください。' : 'ご希望のデザインについて、お見積もりをお送りしました。内容と金額をご確認ください。'));
   if ((q.shop_message || '').trim()) { box.append(el('p', 'quote-sub', 'お店からのひとこと')); box.append(el('p', 'quote-desc quote-shopmsg', q.shop_message)); }
   const items = Array.isArray(q.items) ? q.items : null;
   const questions = Array.isArray(q.questions) ? q.questions : [];
@@ -435,8 +448,8 @@ function renderQuote(o, list, btn) {
       const r = el('div', 'quote-line quote-line-answer'); r.append(el('span', null, `${a.answer}（ご回答）`), el('span', null, signed(a.amount))); return r;
     }));
     sum.textContent = `ケーキ全体の税込総額：${yen(total())}`;
-    if (topTotal) topTotal.textContent = yen(total());
-    if (acceptBtn) acceptBtn.textContent = `${questions.length ? '回答して、' : ''}${yen(total())}で予約を確定する`;
+    if (topTotal && !o._requote) topTotal.textContent = yen(total());
+    if (acceptBtn) acceptBtn.textContent = `${questions.length ? '回答して、' : ''}${yen(total())}${o._requote ? 'の内容に変更する' : 'で予約を確定する'}`;
   };
   if (items) {
     const lines = el('div', 'quote-lines');
@@ -456,7 +469,7 @@ function renderQuote(o, list, btn) {
     box.append(el('p', 'quote-desc', q.answers.map(a => `${a.question} → ${a.answer}`).join('\n')));
   }
   if (!asking && items && (q.customer_comment || '').trim()) { box.append(el('p', 'quote-sub', 'お店へのひとこと')); box.append(el('p', 'quote-desc', q.customer_comment)); }
-  list.prepend(box);
+  if (o._requote) list.appendChild(box); else list.prepend(box);   // 変更のお見積もりは、確定済みの内容・お支払いの下に出す
 
   if (q.can_accept) {   // 修正をお願い中の見積もりは can_accept=false（サーバーで判定）
     const form = el('div', 'quote-form');
@@ -505,7 +518,7 @@ function renderQuote(o, list, btn) {
       missing: (i) => { const f = form.querySelectorAll('.quote-q')[i]; f.classList.add('missing'); f.scrollIntoView({ behavior: 'smooth', block: 'center' }); },
       questions,
     };
-    acceptBtn = btn('', 'btn-primary', '押した時点で、上の内容と金額でご予約が確定します。', async () => {
+    acceptBtn = btn('', 'btn-primary', o._requote ? '押した時点で、ご予約が上の内容と金額に変更されます。' : '押した時点で、上の内容と金額でご予約が確定します。', async () => {
       err.textContent = '';
       // いくつでも（multi）は0個も可。写真（image）は1枚以上
       const answers = questions.map((qq, i) => qq.type === 'choice' ? picked[i] : qq.type === 'multi' ? [...picked[i]].sort((a, b) => a - b)
@@ -516,11 +529,11 @@ function renderQuote(o, list, btn) {
         err.textContent = 'すべてのご質問にお答えください。'; f.scrollIntoView({ behavior: 'smooth', block: 'center' }); return;
       }
       if (!agree.checked) { err.textContent = '「上記の内容と金額を了承しました」にチェックしてください。'; ag.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
-      if (!confirm(`ケーキ全体の税込総額 ${yen(total())}\nこの内容と金額で予約を確定しますか？`)) return;
+      if (!confirm(`ケーキ全体の税込総額 ${yen(total())}\n${o._requote ? 'ご予約をこの内容と金額に変更しますか？' : 'この内容と金額で予約を確定しますか？'}`)) return;
       await quoteAction('fn_accept_order_quote', { p_token: TOKEN, p_quote: q.id, p_answers: questions.length ? answers : null, p_comment: comment.value.trim() || null, p_agreed: true });
     });
   } else if (asking && o.status !== 'canceled' && !q.change_requested) {
-    list.appendChild(el('p', null, '回答期限を過ぎています。お店へご連絡ください。'));
+    list.appendChild(el('p', null, o._requote ? '変更のお見積もりは、ご回答期限を過ぎています。ご予約は前に確定した内容のままです。変更をご希望の場合は、お店へご連絡ください。' : '回答期限を過ぎています。お店へご連絡ください。'));
   }
   refresh();
 }
@@ -608,7 +621,7 @@ function renderChangeRequest(o, list) {
   const pl = el('div', 'quote-comment'); pl.append(el('span', null, '写真（任意・3枚まで）'), photoPicker(3, (list) => { shots = list; })); box.append(pl);
   const err = el('p', 'quote-error'); box.append(err);
   const send = el('button', 'btn-primary', 'お店に修正をお願いする'); send.type = 'button'; box.append(send);
-  box.append(el('p', 'action-hint', `${o._quoteForm?.questions.some((qq) => qq.type === 'choice') ? '上の「お店からのご質問」への回答も一緒に送ります。' : ''}お店がお見積もりを作り直してお送りします。ご予約は確定前のままです。`));
+  box.append(el('p', 'action-hint', `${o._quoteForm?.questions.some((qq) => qq.type === 'choice') ? '上の「お店からのご質問」への回答も一緒に送ります。' : ''}お店がお見積もりを作り直してお送りします。${o._requote ? 'ご予約は、前に確定した内容のままです。' : 'ご予約は確定前のままです。'}`));
   open.onclick = () => { box.classList.remove('hidden'); open.classList.add('hidden'); };
   send.onclick = async () => {
     const reasons = checks.filter(c => c.checked).map(c => c.value);
@@ -634,7 +647,9 @@ function renderQuoteHistory(history, list) {
     const when = h.at ? fmtQuoteDeadline(h.at) : '';
     const title = h.kind === 'quote' ? `お店からお見積もり（${h.revision}回目）${h.amount != null ? yen(h.amount) : ''}`
       : h.kind === 'change' ? `修正のお願い：${(h.reasons || []).join('・')}${h.images ? `（写真${h.images}枚）` : ''}`
-      : h.kind === 'accept' ? `確定（${yen(h.amount)}）` : '取り下げ';
+      : h.kind === 'accept' ? `確定（${yen(h.amount)}）`
+      : h.kind === 'keep' ? `変更を見送り（${h.revision}回目・いまの内容のまま）`
+      : h.kind === 'withdraw' ? `お店が変更のお見積もりを取り下げ（${h.revision}回目）` : '取り下げ';
     li.append(el('span', 'qh-when', when), el('span', 'qh-title', title));
     const note = h.kind === 'quote' ? h.message : h.kind === 'change' ? h.comment : null;
     if (note) li.append(el('span', 'qh-note', `「${note}」`));
@@ -904,6 +919,11 @@ async function load() {
     const r = await rpc("fn_manage_get_order", { p_token: TOKEN });
     if (!r.ok) throw new Error(r.message || "ご予約が見つかりません");
     state.data = r;
+    state.pendingQuote = null;
+    if (r.order.review_state === 'accepted' && r.order.status !== 'canceled') {
+      const pr = await rpc("fn_manage_pending_quote", { p_token: TOKEN }).catch(() => null);
+      if (pr && pr.ok && pr.quote) state.pendingQuote = pr.quote;
+    }
     renderOrder();
     const q = new URLSearchParams(location.search);
     if (q.get("pay") === "1") {

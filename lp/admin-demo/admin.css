@@ -743,3 +743,9 @@ body.onboarding-setup #date-nav, body.onboarding-setup #tab-calendar, body.onboa
 .order-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; }
 .order-search input[type="search"] { flex: 1 1 220px; min-width: 0; padding: 9px 12px; border: 1.5px solid var(--line); border-radius: 10px; font-size: 1rem; background: #fff; }
 .order-search .pill.hidden { display: none; }
+
+/* 承諾済みの予約に出し直した見積もり（お客様の承諾待ち・2026-12-01） */
+.quote-form[hidden], .requote-open[hidden] { display: none; }
+.quote-view-pending { border-color: #e0a84a; background: #fffaf0; }
+.quote-view-pending .requote-withdraw { margin-top: 10px; }
+.requote-open { margin-bottom: 12px; }

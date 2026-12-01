@@ -1417,10 +1417,22 @@ const isColorQuestionType = (type) => type === "pastel_color" || type === "color
  * まりほ指示 2026-09-21：赤系 #F2E0E1 級をいちばん濃い上限にする。
  * 淡い側は彩度を落とさず、グレーではなく「色に白を足した」見え方にする。 */
 const PASTEL_RANGE = { sDark: 41, sPale: 50, lDark: 91.4, lPale: 95 };
-/* 質問の設定「濃い色まで選べる」（common_questions.pastel_deep・2026-12-01 まりほ「案2：もう少し濃い」）。
- * 濃い端だけを下げる。淡い端は同じ。サーバーの確かめ（fn_valid_pastel_answer）も同じ範囲にそろえてある。 */
+/* 質問の設定「濃い色まで選べる」（common_questions.pastel_deep・2026-12-01 まりほ）。
+ * 淡さ 0〜30＝黒に近い色〜濃い色（L9→72%・S20→55%）、30〜100＝「案2」（L72→95%・S55→50%）。淡い端は同じ。
+ * 選択肢を分けずにスライダー1本で黒まで届くように（まりほ「分かれるのは違う」）。サーバーの確かめ（fn_valid_pastel_answer）も同じ範囲。 */
 const PASTEL_RANGE_DEEP = { sDark: 55, sPale: 50, lDark: 72, lPale: 95 };
+const PASTEL_DEEP_BLACK = { split: 0.3, s: 20, l: 9 };
 const pastelRange = (deep) => deep ? PASTEL_RANGE_DEEP : PASTEL_RANGE;
+function pastelSL(softness, deep) {
+  const t = Math.max(0, Math.min(100, Number(softness) || 0)) / 100;
+  const { sDark, sPale, lDark, lPale } = pastelRange(deep);
+  if (deep && t < PASTEL_DEEP_BLACK.split) {
+    const u = t / PASTEL_DEEP_BLACK.split;
+    return { s: PASTEL_DEEP_BLACK.s + (sDark - PASTEL_DEEP_BLACK.s) * u, l: PASTEL_DEEP_BLACK.l + (lDark - PASTEL_DEEP_BLACK.l) * u };
+  }
+  const u = deep ? (t - PASTEL_DEEP_BLACK.split) / (1 - PASTEL_DEEP_BLACK.split) : t;
+  return { s: sDark + (sPale - sDark) * u, l: lDark + (lPale - lDark) * u };
+}
 function hslToHex(h, s, l) {
   s /= 100; l /= 100;
   const a = s * Math.min(l, 1 - l);
@@ -1431,10 +1443,9 @@ function hslToHex(h, s, l) {
   return "#" + [f(0), f(8), f(4)].map(x => Math.round(255*x).toString(16).padStart(2,"0")).join("").toUpperCase();
 }
 function pastelHex(hue, softness, deep = false) {
-  const t = Math.max(0, Math.min(100, Number(softness) || 0)) / 100;
   // 淡くするほど明度と彩度を上げ、白っぽくても色味が残るようにする。
-  const { sDark, sPale, lDark, lPale } = pastelRange(deep);
-  return hslToHex((Number(hue) || 0) % 360, sDark + (sPale - sDark)*t, lDark + (lPale - lDark)*t);
+  const { s, l } = pastelSL(softness, deep);
+  return hslToHex((Number(hue) || 0) % 360, s, l);
 }
 function hexToHsl(hex) {
   const m = /^#([0-9a-f]{6})$/i.exec(hex || ""); if (!m) return null;
@@ -1445,10 +1456,14 @@ function hexToHsl(hex) {
 }
 function parsePastelAnswer(text, deep = false) {
   const m=/^(#[0-9A-F]{6})(／連動：同色)?(?:／補足：([^\n]{1,200}))?$/i.exec(String(text||""));
-  if(!m)return {...DEFAULT_PASTEL,hex:pastelHex(DEFAULT_PASTEL.hue,DEFAULT_PASTEL.softness,deep),note:""};
+  // 答えがまだ無いときの初めの位置。濃い色まで選べる質問は、左端（黒に近い）ではなく中ほどから始める
+  if(!m){const softness=deep?65:DEFAULT_PASTEL.softness;return {hue:DEFAULT_PASTEL.hue,softness,hex:pastelHex(DEFAULT_PASTEL.hue,softness,deep),note:""};}
   const hsl=hexToHsl(m[1])||{};
-  const {lDark,lPale}=pastelRange(deep);
-  return {hue:Math.round(hsl.h??DEFAULT_PASTEL.hue),softness:Math.round(Math.max(0,Math.min(100,((hsl.l??lDark)-lDark)/(lPale-lDark)*100))),hex:m[1].toUpperCase(),linked:!!m[2],note:m[3]||""};
+  const {lDark,lPale}=pastelRange(deep),l=hsl.l??lDark;
+  // つまみの位置に戻す（濃い色まで選べる質問は、黒に近い側の3割を別の割合で数える）
+  const t=deep&&l<lDark?PASTEL_DEEP_BLACK.split*(l-PASTEL_DEEP_BLACK.l)/(lDark-PASTEL_DEEP_BLACK.l)
+    :deep?PASTEL_DEEP_BLACK.split+(1-PASTEL_DEEP_BLACK.split)*(l-lDark)/(lPale-lDark):(l-lDark)/(lPale-lDark);
+  return {hue:Math.round(hsl.h??DEFAULT_PASTEL.hue),softness:Math.round(Math.max(0,Math.min(100,t*100))),hex:m[1].toUpperCase(),linked:!!m[2],note:m[3]||""};
 }
 function parseColorAnswer(text) {
   const m=/^(#[0-9A-F]{6})(／連動：同色)?(?:／補足：([^\n]{1,200}))?$/i.exec(String(text||""));
@@ -3121,10 +3136,10 @@ function answerInputsHtml(q) {
     `<label>色の種類<input class="pastel-hue" type="range" min="0" max="359" step="1"></label>`+
     `<span class="pastel-hue-labels" aria-hidden="true"><i>赤</i><i>黄</i><i>緑</i><i>水色</i><i>青</i><i>紫</i><i>ピンク</i><i>赤</i></span>`+
     `<label>淡さ<input class="pastel-soft" type="range" min="0" max="100" step="1"></label>`+
-    `<span class="pastel-soft-labels" aria-hidden="true"><i>濃いめ（上限）</i><i>とても淡い</i></span>`+
+    `<span class="pastel-soft-labels" aria-hidden="true"><i>${q.pastel_deep?"黒に近い":"濃いめ（上限）"}</i><i>とても淡い</i></span>`+
     `<span class="pastel-name"></span><span class="pastel-value"></span>`+
     `<textarea class="pastel-note" rows="2" maxlength="200" placeholder="色の補足（任意）例：くすみピンク寄り"></textarea>`+
-    `<span class="help">${q.pastel_deep?"最も濃い位置でも、お店で対応できる濃さまでにしています。":"最も濃い位置でも、お店で対応できるパステルの淡さに制限しています。"}画面と実物の色には差が出る場合があります。</span></span>`;
+    `<span class="help">${q.pastel_deep?"左端は黒に近い色です。":"最も濃い位置でも、お店で対応できるパステルの淡さに制限しています。"}画面と実物の色には差が出る場合があります。</span></span>`;
   }
   if(q.input_type==='color') {
     return `<span class="color-picker"><span class="color-picker-row">`+

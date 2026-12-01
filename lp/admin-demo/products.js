@@ -1762,7 +1762,7 @@ function buildQuestionFields(q, view, onPaint, opts = {}) {
       <select class="q-imgmax-sel">${[1, 2, 3].map((n) =>
         `<option value="${n}" ${n === imgMaxOf(q) ? "selected" : ""}>${n}枚まで</option>`).join("")}</select>
     </label>
-    <label class="chk q-pastel-deep ${q.input_type === "pastel_color" ? "" : "hidden"}"><input type="checkbox" class="q-pastel-deep-on" ${q.pastel_deep ? "checked" : ""}> 濃い色まで選べるようにする（パステルより少し濃い色まで）</label>
+    <label class="chk q-pastel-deep ${q.input_type === "pastel_color" ? "" : "hidden"}"><input type="checkbox" class="q-pastel-deep-on" ${q.pastel_deep ? "checked" : ""}> 濃い色まで選べるようにする（左端は黒に近い色）</label>
     <div class="sub q-pastel-link ${isColorQuestion(q.input_type) ? "" : "hidden"}">
       <label>同じ色にできる選択肢
         <select class="q-pastel-link-option"><option value="">連動なし</option>${legacyLink ? `<option value="legacy" selected>以前の連動先：${esc(q.pastel_link_option_name)}（選び直すと固定できます）</option>` : ""}${linkOptions.map(o=>`<option value="${esc(o.id)}" ${o.id===linkId?'selected':''}>${esc(o.context)}：${esc(optDisplayName(o))}</option>`).join('')}</select>

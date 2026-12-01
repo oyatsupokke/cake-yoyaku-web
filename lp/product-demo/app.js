@@ -1417,6 +1417,10 @@ const isColorQuestionType = (type) => type === "pastel_color" || type === "color
  * まりほ指示 2026-09-21：赤系 #F2E0E1 級をいちばん濃い上限にする。
  * 淡い側は彩度を落とさず、グレーではなく「色に白を足した」見え方にする。 */
 const PASTEL_RANGE = { sDark: 41, sPale: 50, lDark: 91.4, lPale: 95 };
+/* 質問の設定「濃い色まで選べる」（common_questions.pastel_deep・2026-12-01 まりほ「案2：もう少し濃い」）。
+ * 濃い端だけを下げる。淡い端は同じ。サーバーの確かめ（fn_valid_pastel_answer）も同じ範囲にそろえてある。 */
+const PASTEL_RANGE_DEEP = { sDark: 55, sPale: 50, lDark: 72, lPale: 95 };
+const pastelRange = (deep) => deep ? PASTEL_RANGE_DEEP : PASTEL_RANGE;
 function hslToHex(h, s, l) {
   s /= 100; l /= 100;
   const a = s * Math.min(l, 1 - l);
@@ -1426,10 +1430,10 @@ function hslToHex(h, s, l) {
   };
   return "#" + [f(0), f(8), f(4)].map(x => Math.round(255*x).toString(16).padStart(2,"0")).join("").toUpperCase();
 }
-function pastelHex(hue, softness) {
+function pastelHex(hue, softness, deep = false) {
   const t = Math.max(0, Math.min(100, Number(softness) || 0)) / 100;
   // 淡くするほど明度と彩度を上げ、白っぽくても色味が残るようにする。
-  const { sDark, sPale, lDark, lPale } = PASTEL_RANGE;
+  const { sDark, sPale, lDark, lPale } = pastelRange(deep);
   return hslToHex((Number(hue) || 0) % 360, sDark + (sPale - sDark)*t, lDark + (lPale - lDark)*t);
 }
 function hexToHsl(hex) {
@@ -1439,11 +1443,11 @@ function hexToHsl(hex) {
   if(d){s=d/(1-Math.abs(2*l-1));h=hi===r?((g-b)/d)%6:hi===g?(b-r)/d+2:(r-g)/d+4;h=Math.round(h*60);if(h<0)h+=360;}
   return {h,s:s*100,l:l*100};
 }
-function parsePastelAnswer(text) {
+function parsePastelAnswer(text, deep = false) {
   const m=/^(#[0-9A-F]{6})(／連動：同色)?(?:／補足：([^\n]{1,200}))?$/i.exec(String(text||""));
-  if(!m)return {...DEFAULT_PASTEL,hex:pastelHex(DEFAULT_PASTEL.hue,DEFAULT_PASTEL.softness),note:""};
+  if(!m)return {...DEFAULT_PASTEL,hex:pastelHex(DEFAULT_PASTEL.hue,DEFAULT_PASTEL.softness,deep),note:""};
   const hsl=hexToHsl(m[1])||{};
-  const {lDark,lPale}=PASTEL_RANGE;
+  const {lDark,lPale}=pastelRange(deep);
   return {hue:Math.round(hsl.h??DEFAULT_PASTEL.hue),softness:Math.round(Math.max(0,Math.min(100,((hsl.l??lDark)-lDark)/(lPale-lDark)*100))),hex:m[1].toUpperCase(),linked:!!m[2],note:m[3]||""};
 }
 function parseColorAnswer(text) {
@@ -3120,7 +3124,7 @@ function answerInputsHtml(q) {
     `<span class="pastel-soft-labels" aria-hidden="true"><i>濃いめ（上限）</i><i>とても淡い</i></span>`+
     `<span class="pastel-name"></span><span class="pastel-value"></span>`+
     `<textarea class="pastel-note" rows="2" maxlength="200" placeholder="色の補足（任意）例：くすみピンク寄り"></textarea>`+
-    `<span class="help">最も濃い位置でも、お店で対応できるパステルの淡さに制限しています。画面と実物の色には差が出る場合があります。</span></span>`;
+    `<span class="help">${q.pastel_deep?"最も濃い位置でも、お店で対応できる濃さまでにしています。":"最も濃い位置でも、お店で対応できるパステルの淡さに制限しています。"}画面と実物の色には差が出る場合があります。</span></span>`;
   }
   if(q.input_type==='color') {
     return `<span class="color-picker"><span class="color-picker-row">`+
@@ -3194,9 +3198,9 @@ function buildQuestionField(q) {
   if(q.input_type==='pastel_color'){
     field.classList.add('pastel-field');
     const hue=field.querySelector('.pastel-hue'),soft=field.querySelector('.pastel-soft'),note=field.querySelector('.pastel-note'),link=field.querySelector('.pastel-link input');
-    const saved=parsePastelAnswer(normAnswer(state.sel.answers.get(q.id)).text);
+    const saved=parsePastelAnswer(normAnswer(state.sel.answers.get(q.id)).text,!!q.pastel_deep);
     hue.value=saved.hue;soft.value=saved.softness;note.value=saved.note;if(link)link.checked=saved.linked;
-    const commit=()=>{const hex=pastelHex(hue.value,soft.value);field.querySelector('.pastel-swatch').style.background=hex;field.querySelector('.pastel-name').textContent=pastelHueName(hue.value);field.querySelector('.pastel-value').textContent=hex;hue.style.setProperty('--pastel-thumb',hslToHex(Number(hue.value),55,68));const linked=link?link.checked:parsePastelAnswer(normAnswer(state.sel.answers.get(q.id)).text).linked;state.sel.answers.set(q.id,{text:pastelAnswerText(hex,note.value,linked),choiceIds:[]});updatePreview();updatePriceBar();};
+    const commit=()=>{const hex=pastelHex(hue.value,soft.value,!!q.pastel_deep);field.querySelector('.pastel-swatch').style.background=hex;field.querySelector('.pastel-name').textContent=pastelHueName(hue.value);field.querySelector('.pastel-value').textContent=hex;hue.style.setProperty('--pastel-thumb',hslToHex(Number(hue.value),55,68));const linked=link?link.checked:parsePastelAnswer(normAnswer(state.sel.answers.get(q.id)).text).linked;state.sel.answers.set(q.id,{text:pastelAnswerText(hex,note.value,linked),choiceIds:[]});updatePreview();updatePriceBar();};
     [hue,soft,note,link].filter(Boolean).forEach(i=>{i.oninput=commit;i.onchange=commit;});commit();return field;
   }
   if(q.input_type==='color'){
@@ -3944,7 +3948,7 @@ $("btn-submit").onclick = async () => {
     }
     // Squareでの事前払い（任意・2026-10-02）。払う処理は予約確認ページに寄せ、?pay=1 でそのまま支払い画面へ進む
     if (!STAFF_MODE && !TRIAL_MODE && !EDIT_MODE && r.manage_token && prepayOffered() && !r.payment_required &&
-        r.review_state !== "requested" && r.total_amount > 0 && prepayDateOk() && !$("done-prepay")) {
+        r.review_state !== "requested" && r.total_amount >= 50 && prepayDateOk() && !$("done-prepay")) {
       const div = document.createElement("div");
       div.id = "done-prepay";
       div.className = "done-prepay";

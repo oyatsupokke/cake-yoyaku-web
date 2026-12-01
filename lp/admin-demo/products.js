@@ -1762,6 +1762,7 @@ function buildQuestionFields(q, view, onPaint, opts = {}) {
       <select class="q-imgmax-sel">${[1, 2, 3].map((n) =>
         `<option value="${n}" ${n === imgMaxOf(q) ? "selected" : ""}>${n}枚まで</option>`).join("")}</select>
     </label>
+    <label class="chk q-pastel-deep ${q.input_type === "pastel_color" ? "" : "hidden"}"><input type="checkbox" class="q-pastel-deep-on" ${q.pastel_deep ? "checked" : ""}> 濃い色まで選べるようにする（パステルより少し濃い色まで）</label>
     <div class="sub q-pastel-link ${isColorQuestion(q.input_type) ? "" : "hidden"}">
       <label>同じ色にできる選択肢
         <select class="q-pastel-link-option"><option value="">連動なし</option>${legacyLink ? `<option value="legacy" selected>以前の連動先：${esc(q.pastel_link_option_name)}（選び直すと固定できます）</option>` : ""}${linkOptions.map(o=>`<option value="${esc(o.id)}" ${o.id===linkId?'selected':''}>${esc(o.context)}：${esc(optDisplayName(o))}</option>`).join('')}</select>
@@ -1860,6 +1861,7 @@ function buildQuestionFields(q, view, onPaint, opts = {}) {
     { get: () => parseInt(maxEl.value, 10) || 3 });
   maxEl.addEventListener("change", () => { view.imageMax = parseInt(maxEl.value, 10) || 3; onPaint(); });
 
+  regField("common_questions", q.id, "pastel_deep", box.querySelector(".q-pastel-deep-on"));
   const linkOptionEl=box.querySelector('.q-pastel-link-option'),linkLabelEl=box.querySelector('.q-pastel-link-label');
   regField('common_questions',q.id,'pastel_link_option_id',linkOptionEl,{get:()=>linkOptionEl.value === 'legacy' ? null : linkOptionEl.value||null});
   regField('common_questions',q.id,'pastel_link_option_name',linkOptionEl,{get:()=>linkOptionEl.value === 'legacy' ? q.pastel_link_option_name : linkOptions.find(o=>o.id===linkOptionEl.value)?.name||null});
@@ -1878,6 +1880,7 @@ function buildQuestionFields(q, view, onPaint, opts = {}) {
     box.querySelector(".q-placeholder").classList.toggle("hidden", !["text", "textarea"].includes(view.type));
     box.querySelector(".q-preview-text").classList.toggle("hidden", !["text", "textarea"].includes(view.type));
     box.querySelector(".q-pastel-link").classList.toggle("hidden", !isColorQuestion(view.type));
+    box.querySelector(".q-pastel-deep").classList.toggle("hidden", view.type !== "pastel_color");
     onPaint();
   });
 

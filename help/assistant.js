@@ -1,4 +1,4 @@
-import {config} from './assistant-config.js?v=291c7c029aa78ea0';
+import {config} from './assistant-config.js?v=a7498320eb266838';
 const embedded = new URLSearchParams(location.search).get('panel') === '1' && window.parent !== window;
 if (embedded) {
  document.body.classList.add('embedded');

@@ -127,18 +127,29 @@ function fmtPickup(dateStr, slotLabel) {
 /* ---------- 添付いただいた画像（2026-09-04） ----------
  * 実体は非公開バケットにあり、Edge Function が manage_token を確かめて
  * 1時間だけ有効な署名付きURLを返す（メールには画像を添付しない方針）。 */
+async function fetchOrderImages() {
+  const res = await fetch(`${CONFIG.url}/functions/v1/order-images`, {
+    method: "POST",
+    headers: {
+      apikey: CONFIG.anonKey, Authorization: `Bearer ${CONFIG.anonKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ action: "view", manage_token: TOKEN }),
+  });
+  const j = await res.json();
+  const list = j?.ok && Array.isArray(j.images) ? j.images : [];
+  // やり取りの中に画像を小さく出すための対応表（画像の番号 → URL）
+  state.imageUrls = new Map(list.map((x) => [x.id, safeImageUrl(x.url)]));
+  if (state.repaintChat) state.repaintChat();
+  return list;
+}
 async function loadOrderImages() {
   try {
-    const res = await fetch(`${CONFIG.url}/functions/v1/order-images`, {
-      method: "POST",
-      headers: {
-        apikey: CONFIG.anonKey, Authorization: `Bearer ${CONFIG.anonKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ action: "view", manage_token: TOKEN }),
-    });
-    const j = await res.json();
-    if (!j?.ok || !j.images?.length) return;
+    const all = await fetchOrderImages();
+    // お店がやり取りで送った画像は「添付画像」（お客様が添付したもの）には並べない。やり取りの中に出る
+    const fromShop = new Set(((state.chat && state.chat.messages) || []).filter((m) => m.sender === 'shop').flatMap((m) => m.images || []));
+    const j = { images: all.filter((x) => !fromShop.has(x.id)) };
+    if (!j.images.length) return;
     const thumbs = (list) => `<span class="manage-thumbs">` + list.map((x) =>
       `<span class="manage-thumb"><a href="${esc(safeImageUrl(x.url))}" target="_blank" rel="noopener">` +
       `<img src="${esc(safeImageUrl(x.url))}" alt="添付画像"></a>` +
@@ -606,7 +617,7 @@ function photoPicker(max, onChange) {
 }
 
 /* お店とのやり取り（チャット型の店・2026-12-03 まりほ「DMみたいにチャットみたいになってるのが一番使いやすい」）。
- * 確定前のあいだ、メッセージ（見積もりが出ていれば写真も）を送り、お店からの質問カードに答えられる。
+ * 確定前のあいだ、メッセージ（写真3枚まで・見積もりが出る前でも）を送り、お店からの質問カードに答えられる。
  * 見積もりの確定は、今までどおり上の「お見積もり」の箱のボタンだけ（ここで「OKです」と書いても確定にはならない）。 */
 function renderChat(o, list) {
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -628,7 +639,7 @@ function renderChat(o, list) {
         : h.kind === 'withdraw' ? 'お店が変更のお見積もりを取り下げました' : 'ご依頼を取り下げました' });
     }
     for (const m of chat.messages || []) {
-      ev.push(m.kind === 'question' ? { at: m.at, who: 'shop', type: 'question', m } : { at: m.at, who: m.sender === 'shop' ? 'shop' : 'cust', type: 'msg', text: m.body, photos: m.photos || 0 });
+      ev.push(m.kind === 'question' ? { at: m.at, who: 'shop', type: 'question', m } : { at: m.at, who: m.sender === 'shop' ? 'shop' : 'cust', type: 'msg', text: m.body, ids: m.images || [], photos: m.photos || 0 });
       if (m.answered_at) ev.push({ at: m.answered_at, who: 'cust', type: 'mark' });
     }
     ev.sort((a, b) => new Date(a.at) - new Date(b.at));
@@ -643,7 +654,9 @@ function renderChat(o, list) {
       row.append(el('span', 'chat-meta', `${mine ? '' : 'お店　'}${e.at ? fmtQuoteDeadline(e.at) : ''}`));
       if (e.type === 'msg') {
         const b = el('div', 'chat-bubble', e.text);
-        if (e.photos) b.append(el('span', 'chat-photo', `📷 写真${e.photos}枚`));
+        const pics = (e.ids || []).map((id) => (state.imageUrls || new Map()).get(id)).filter(Boolean);
+        if (pics.length) { const g = el('span', 'chat-pics'); for (const u of pics) { const a = el('a'); a.href = u; a.target = '_blank'; a.rel = 'noopener'; const im = el('img'); im.src = u; im.alt = '画像'; a.append(im); g.append(a); } b.append(g); }
+        else if (e.photos) b.append(el('span', 'chat-photo', `📷 ${e.who === 'shop' ? '画像' : '写真'}${e.photos}枚`));
         row.append(b);
       } else if (e.type === 'quote') {
         const cur = e.h.revision === curRev, c = el('div', 'chat-card' + (cur ? '' : ' old'));
@@ -692,9 +705,11 @@ function renderChat(o, list) {
       const cr = await rpc('fn_manage_order_messages', { p_token: TOKEN });
       if (cr && cr.ok) { chat = cr; state.chat = cr; }
       paint();
+      if ((chat.messages || []).some((m) => (m.images || []).some((id) => !(state.imageUrls || new Map()).has(id)))) fetchOrderImages().catch(() => {});
     } catch (e) { err.textContent = e.message; }
     buttons.forEach((b) => { b.disabled = false; });
   };
+  state.repaintChat = paint;
   paint();
 
   if (chat.open) {

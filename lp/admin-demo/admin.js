@@ -1127,6 +1127,28 @@ const kickMailWorker = () => fetch(`${CONFIG.url}/functions/v1/send-order-emails
 
 /** やり取りの箱を作る。quoteForm＝今までの見積もりの入力欄（「見積もりを送る」を選んだときだけ出す）。
  *  readOnly＝確定後・キャンセル後に、それまでのやり取りを読むだけ（メッセージが1つも無ければ箱ごと出さない） */
+/* お店がやり取りに付ける画像を上げる（2026-12-03）。長辺1600pxのJPEGに縮め、先に台帳の行を作ってから非公開の置き場へ置く */
+async function uploadStaffChatImage(orderId, file) {
+  const { blob, w, h } = await new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height)), w = Math.round(img.width * k), h = Math.round(img.height * k);
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
+      c.toBlob((blob) => blob ? resolve({ blob, w, h }) : reject(new Error('画像を変換できませんでした')), 'image/jpeg', 0.85);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('画像を読み込めませんでした')); };
+    img.src = url;
+  });
+  const r = await api('POST', '/rest/v1/rpc/fn_staff_new_message_image', { p_order: orderId, p_content_type: 'image/jpeg', p_bytes: blob.size, p_width: w, p_height: h });
+  if (!r?.ok) throw new Error(r?.message || '画像を受け付けられませんでした');
+  const put = await fetch(`${CONFIG.url}/storage/v1/object/order-images/${r.path}`, {
+    method: 'POST', headers: { apikey: CONFIG.anonKey, Authorization: `Bearer ${state.session.access_token}`, 'Content-Type': 'image/jpeg' }, body: blob,
+  });
+  if (!put.ok) throw new Error('画像を送れませんでした。もう一度お試しください');
+  return { id: r.id, url: URL.createObjectURL(blob) };
+}
 function renderOrderChat(o, quoteForm, readOnly = false) {
   const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const when = (iso) => new Date(iso).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -1136,12 +1158,36 @@ function renderOrderChat(o, quoteForm, readOnly = false) {
   const thread = mk('div', 'chat-thread'); thread.append(mk('p', 'chat-sys', '読み込み中…'));
   wrap.append(head, thread);
 
+  // 質問の回答に金額が付いていたら、見積もり欄の上に「内訳に入れる」を出す（もう内訳にある品名は出さない）
+  const imgUrl = new Map();   // 画像の番号 → 署名つきURL
+  const sug = mk('div', 'chat-sug'); sug.hidden = true;
+  const paintSug = (msgs) => {
+    sug.replaceChildren();
+    const have = new Set([...(quoteForm ? quoteForm.querySelectorAll('.qi-label') : [])].map((i) => i.value.trim()));
+    for (const m of msgs) {
+      const hit = m.kind === 'question' && m.question?.type === 'choice' && m.answer != null && /^(.+)（([＋−])([\d,]+)円）$/.exec(m.answer);
+      if (!hit || have.has(hit[1])) continue;
+      const amount = Number(hit[3].replace(/,/g, '')) * (hit[2] === '−' ? -1 : 1);
+      const line = mk('div', 'chat-sug-row'); const b = mk('button', 'btn-secondary', '内訳に入れる'); b.type = 'button';
+      b.onclick = () => {
+        const add = quoteForm.querySelector('.qi-add'); if (!add) return;
+        add.click();
+        const r = [...quoteForm.querySelectorAll('.qi-row')].pop(); if (!r) return;
+        r.querySelector('.qi-label').value = hit[1];
+        const a = r.querySelector('.qi-amount'); a.value = String(amount); a.dispatchEvent(new Event('input', { bubbles: true }));
+        line.remove(); if (!sug.children.length) sug.hidden = true;
+      };
+      line.append(mk('span', null, `回答：${m.answer}`), b); sug.append(line);
+    }
+    sug.hidden = !sug.children.length;
+  };
   const paint = (msgs, quotes) => {
+    if (!readOnly && quoteForm) paintSug(msgs);
     if (readOnly) { if (!msgs.length) { wrap.remove(); return; } turn.hidden = true; }
     const ev = [{ at: o.created_at, type: 'sys', text: '追加のご希望つきで、ご予約が入りました（未確定）' }];
     for (const q of quotes) ev.push({ at: q.created_at, type: 'quote', q });
     for (const r of o.change_requests || []) ev.push({ at: r.created_at, who: 'cust', type: 'msg', text: `修正のお願い：${(r.reasons || []).join('・')}${r.comment ? '\n' + r.comment : ''}`, photos: (r.images || []).length });
-    for (const m of msgs) ev.push(m.kind === 'question' ? { at: m.created_at, type: 'question', m } : { at: m.created_at, who: m.sender === 'shop' ? 'shop' : 'cust', type: 'msg', text: m.body, photos: (m.images || []).length });
+    for (const m of msgs) ev.push(m.kind === 'question' ? { at: m.created_at, type: 'question', m } : { at: m.created_at, who: m.sender === 'shop' ? 'shop' : 'cust', type: 'msg', text: m.body, ids: m.images || [], photos: (m.images || []).length });
     ev.sort((a, b) => new Date(a.at) - new Date(b.at));
     thread.replaceChildren();
     for (const e of ev) {
@@ -1151,7 +1197,9 @@ function renderOrderChat(o, quoteForm, readOnly = false) {
       row.append(mk('span', 'chat-meta', `${mine ? 'お店' : (o.customer_name || 'お客様') + ' 様'}　${when(e.at)}`));
       if (e.type === 'msg') {
         const b = mk('div', 'chat-bubble', e.text);
-        if (e.photos) b.append(mk('span', 'chat-photo', `📷 写真${e.photos}枚（「添付画像」に出ます）`));
+        const pics = (e.ids || []).map((id) => imgUrl.get(id)).filter(Boolean);
+        if (pics.length) { const g = mk('span', 'chat-pics'); for (const u of pics) { const a = mk('a'); a.href = u; a.target = '_blank'; a.rel = 'noopener'; const im = mk('img'); im.src = u; im.alt = '送られた画像'; a.append(im); g.append(a); } b.append(g); }
+        else if (e.photos) b.append(mk('span', 'chat-photo', `📷 写真${e.photos}枚（「添付画像」に出ます）`));
         row.append(b);
       } else if (e.type === 'question') {
         const c = mk('div', 'chat-card'); const x = e.m.question || {};
@@ -1192,6 +1240,15 @@ function renderOrderChat(o, quoteForm, readOnly = false) {
         api("GET", `/rest/v1/order_messages?tenant_id=eq.${state.tenantId}&order_id=eq.${o.id}&select=id,sender,kind,body,question,answer,answered_at,images,created_at&order=created_at.asc,id.asc`),
         api("GET", `/rest/v1/order_quotes?tenant_id=eq.${state.tenantId}&order_id=eq.${o.id}&is_revision=is.false&select=id,revision,created_at,amount,quoted_amount,items,shop_message,questions,accepted_at,expires_at&order=revision.asc`),
       ]);
+      // メッセージに付いた画像（お客様の写真・お店の画像）を、やり取りの中に小さく出す。読めなくても枚数は出る
+      const ids = [...new Set((msgs || []).flatMap((m) => m.images || []))];
+      if (ids.some((id) => !imgUrl.has(id))) {
+        try {
+          const rows = await api("GET", `/rest/v1/order_images?tenant_id=eq.${state.tenantId}&order_id=eq.${o.id}&select=id,path`);
+          const signed = await signOrderPaths((rows || []).filter((r) => ids.includes(r.id)).map((r) => r.path));
+          for (const r of rows || []) if (signed.has(r.path)) imgUrl.set(r.id, signed.get(r.path));
+        } catch { /* 枚数の表示にする */ }
+      }
       paint(msgs || [], quotes || []);
     } catch (e) { thread.replaceChildren(mk('p', 'chat-sys', `やり取りを読み込めませんでした（${e.message}）`)); }
   };
@@ -1220,31 +1277,65 @@ function renderOrderChat(o, quoteForm, readOnly = false) {
     button.disabled = false;
   };
   // メッセージ
-  const pm = mk('div', 'chat-pane chat-sendrow'); const ta = mk('textarea'); ta.rows = 2; ta.maxLength = 1000; ta.placeholder = 'お客様へのメッセージ';
+  const pm = mk('div', 'chat-pane'); const pmRow = mk('div', 'chat-sendrow'); const ta = mk('textarea'); ta.rows = 2; ta.maxLength = 1000; ta.placeholder = 'お客様へのメッセージ';
   const bm = mk('button', 'btn-primary', '送る'); bm.type = 'button';
-  bm.onclick = () => { const v = ta.value.trim(); if (!v) return; send(bm, 'fn_staff_send_order_message', { p_order: o.id, p_body: v }, () => { ta.value = ''; }); };
-  pm.append(ta, bm); panes.msg = pm;
+  // 画像（3枚まで）：選んだらすぐ非公開の置き場へ上げ、「送る」でメッセージに付ける（送らなければ24時間で消える）
+  const shots = [], pick3 = mk('div', 'quote-photos'), thumbs = mk('div', 'quote-photo-list');
+  const fin = mk('input'); fin.type = 'file'; fin.accept = 'image/*'; fin.multiple = true; fin.hidden = true;
+  const addImg = mk('button', 'btn-secondary quote-photo-add', '📷 画像を選ぶ（3枚まで）'); addImg.type = 'button';
+  const imgMsg = mk('p', 'quote-photo-msg');
+  const drawShots = () => {
+    thumbs.replaceChildren(...shots.map((p, n) => {
+      const f = mk('figure'); const im = mk('img'); im.src = p.url; im.alt = '送る画像';
+      const x = mk('button', null, '×'); x.type = 'button'; x.setAttribute('aria-label', 'この画像を外す'); x.onclick = () => { shots.splice(n, 1); drawShots(); };
+      f.append(im, x); return f;
+    }));
+    addImg.hidden = shots.length >= 3;
+  };
+  addImg.onclick = () => fin.click();
+  fin.onchange = async () => {
+    const files = [...fin.files].slice(0, 3 - shots.length); fin.value = '';
+    addImg.disabled = true; bm.disabled = true;   // 上げている間は、続けて選ぶ・送るを止める
+    for (const file of files) {
+      imgMsg.textContent = '送信中…';
+      try { shots.push(await uploadStaffChatImage(o.id, file)); drawShots(); imgMsg.textContent = ''; }
+      catch (e) { imgMsg.textContent = e.message; break; }
+    }
+    addImg.disabled = false; bm.disabled = false;
+  };
+  pick3.append(thumbs, addImg, fin, imgMsg);
+  bm.onclick = () => {
+    const v = ta.value.trim(); if (!v && !shots.length) return;
+    send(bm, 'fn_staff_send_order_message', { p_order: o.id, p_body: v, p_images: shots.length ? shots.map((p) => p.id) : null }, () => { ta.value = ''; shots.length = 0; drawShots(); });
+  };
+  pmRow.append(ta, bm); pm.append(pmRow, pick3); panes.msg = pm;
   // 質問カード
   const pq = mk('div', 'chat-pane');
-  const qt = mk('input', 'qq-text'); qt.maxLength = 200; qt.placeholder = '質問（例：中のフルーツはどれにしますか？）';
+  const qt = mk('textarea', 'qq-text'); qt.rows = 3; qt.maxLength = 500; qt.placeholder = '質問（例：中のフルーツはどれにしますか？）';
   const qk = mk('select'); qk.innerHTML = '<option value="choice">選んでもらう</option><option value="text">自由に書いてもらう</option>';
   const cl = mk('div', 'chat-choices'), tools = mk('div', 'chat-tools');
-  const addC = (label = '') => { const r = mk('div', 'chat-choice'); const i = mk('input'); i.maxLength = 60; i.placeholder = '選択肢'; i.value = label; const x = mk('button', 'qi-del', '×'); x.type = 'button'; x.setAttribute('aria-label', 'この選択肢を消す'); x.onclick = () => r.remove(); r.append(i, x); cl.append(r); };
-  const syncQ = () => { const on = qk.value === 'choice'; cl.hidden = !on; tools.hidden = !on; };
+  const addC = (label = '') => { const r = mk('div', 'chat-choice'); const i = mk('input', 'cc-label'); i.maxLength = 45; i.placeholder = '選択肢'; i.value = label; const a = mk('input', 'cc-amount'); a.type = 'number'; a.step = '1'; a.inputMode = 'numeric'; a.placeholder = '金額（任意）'; a.setAttribute('aria-label', 'この選択肢の金額（任意）'); const x = mk('button', 'qi-del', '×'); x.type = 'button'; x.setAttribute('aria-label', 'この選択肢を消す'); x.onclick = () => r.remove(); r.append(i, a, x); cl.append(r); };
+  // 金額を入れた選択肢は「2段にする（＋2,000円）」の形でお客様に出す。合計には自動で入らない（見積もりの内訳に入れる）
+  const withAmount = (label, n) => !n ? label : `${label}（${n > 0 ? '＋' : '−'}${Math.abs(n).toLocaleString('ja-JP')}円）`;
+  const amountNote = mk('p', 'chat-opts', '金額を入れると、選択肢に「（＋500円）」のように出ます。合計には自動で入らないので、見積もりの内訳に入れてください。');
+  const syncQ = () => { const on = qk.value === 'choice'; cl.hidden = !on; tools.hidden = !on; amountNote.hidden = !on; };
   const resetQ = () => { qt.value = ''; qk.value = 'choice'; cl.replaceChildren(); addC(); addC(); syncQ(); };
   const ba = mk('button', 'btn-secondary', '＋ 選択肢を足す'); ba.type = 'button'; ba.onclick = () => addC();
   const by = mk('button', 'btn-secondary', 'はい／いいえを入れる'); by.type = 'button'; by.onclick = () => { cl.replaceChildren(); addC('はい'); addC('いいえ'); };
   tools.append(ba, by); qk.onchange = syncQ;
   const bq = mk('button', 'btn-primary', '質問を送る'); bq.type = 'button';
   bq.onclick = () => {
-    const text = qt.value.trim(), type = qk.value, choices = [...cl.querySelectorAll('input')].map((i) => i.value.trim()).filter(Boolean);
+    const text = qt.value.trim(), type = qk.value;
+    const raw = [...cl.querySelectorAll('.chat-choice')].map((r) => ({ label: r.querySelector('.cc-label').value.trim(), amount: r.querySelector('.cc-amount').value.trim() })).filter((c) => c.label);
+    if (type === 'choice' && raw.some((c) => c.amount && !/^-?\d+$/.test(c.amount))) { err.textContent = '選択肢の金額は整数で入れてください（なしでも送れます）'; return; }
+    const choices = raw.map((c) => withAmount(c.label, Number(c.amount) || 0));
     if (!text) { err.textContent = '質問の文を入れてください'; return; }
     if (type === 'choice' && choices.length < 2) { err.textContent = '選択肢を2つ以上入れてください'; return; }
     send(bq, 'fn_staff_send_order_question', { p_order: o.id, p_text: text, p_type: type, p_choices: type === 'choice' ? choices : null }, resetQ);
   };
-  pq.append(qt, qk, cl, tools, bq); panes.q = pq; resetQ();
+  pq.append(qt, qk, cl, tools, amountNote, bq); panes.q = pq; resetQ();
   // 見積もり（今までの入力欄をそのまま使う）
-  const pe = mk('div', 'chat-pane'); pe.append(quoteForm); panes.est = pe;
+  const pe = mk('div', 'chat-pane'); pe.append(sug, quoteForm); panes.est = pe;
   comp.append(kinds, pm, pq, pe, err);
   wrap.append(comp);
   pick('msg');

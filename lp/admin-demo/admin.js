@@ -392,6 +392,7 @@ async function loadOrders() {
     if (page.length < 500) break;
   }
   await attachPendingQuotes(orders);
+  await attachChatTurns(orders);
   state.orders = query ? orders.filter((o) => matchesOrderSearch(o, query)) : orders;
   if (query) {
     renderPickup();
@@ -539,7 +540,7 @@ function renderPickup() {
         ${(o.order_previews || []).length ? `<button type="button" class="order-thumb" aria-label="デザインイメージを大きく見る"></button>` : ""}
         <span class="order-total">${yen(o.quote?.amount ?? o.total_amount)}${reviewPending(o) ? "（未確定）" : ""}</span>
         <span class="status-badge st-${o.status}">${STATUS[o.status]}</span>
-        ${REVIEW[o.review_state] ? `<span class="status-badge st-image">${REVIEW[o.review_state]}${o.review_state==='quoted' && new Date(o.quote?.expires_at)<=new Date() ? '・回答期限切れ' : ''}${o.pending ? (new Date(o.pending.expires_at)<=new Date() ? '・変更の回答期限切れ' : '・変更の承諾待ち') : ''}</span>` : ""}
+        ${REVIEW[o.review_state] ? `<span class="status-badge st-image${o.chatTurn === 'shop' ? ' st-myturn' : ''}">${REVIEW[o.review_state]}${o.chatTurn === 'shop' ? '・お店の番' : ''}${o.review_state==='quoted' && new Date(o.quote?.expires_at)<=new Date() ? '・回答期限切れ' : ''}${o.pending ? (new Date(o.pending.expires_at)<=new Date() ? '・変更の回答期限切れ' : '・変更の承諾待ち') : ''}</span>` : ""}
         ${pendingChange(o) ? `<span class="status-badge st-change">修正のお願いあり</span>` : ""}
         ${legacyOrder(o) ? `<span class="status-badge st-legacy" title="旧予約フォーム（SELECTTYPE）で受けたご予約">旧フォーム</span>`
           : o.created_via === "staff" ? `<span class="status-badge st-staff">電話</span>` : ""}
@@ -1091,6 +1092,165 @@ async function attachPendingQuotes(orders) {
     for (const o of orders) o.pending = byId.get(o.pending_quote_id) || null;
   } catch { /* 出し直しの表示だけあきらめる */ }
 }
+/* ---------- 見積もり中のやり取り（チャット型・2026-12-03 まりほ「DMみたいにチャットみたいになってるのが一番使いやすい」） ----------
+ * 確定前（確認待ち・承諾待ち）の予約で、お店とお客様がメッセージ・質問カード・見積もりを送り合う。
+ * 店ごとの切り替え tenants.quote_chat が false の店・列がまだ無いDBでは、今までの見積もり欄のまま。 */
+const chatOn = (o) => !!state.quoteChat && reviewPending(o) && o.status !== 'canceled';
+// どちらの番か（shop＝お店の番／cust＝お客様の返事待ち）：最後に動いたのがお客様なら、お店の番
+function chatTurn(o, msgs) {
+  let at = new Date(o.created_at).getTime(), who = 'cust';
+  const put = (iso, w) => { const t = iso ? new Date(iso).getTime() : NaN; if (t >= at) { at = t; who = w; } };
+  if (o.quote) put(o.quote.created_at, 'shop');
+  for (const r of o.change_requests || []) put(r.created_at, 'cust');
+  for (const m of msgs || []) { put(m.created_at, m.sender === 'shop' ? 'shop' : 'cust'); if (m.answered_at) put(m.answered_at, 'cust'); }
+  return who === 'cust' ? 'shop' : 'cust';   // 返す値は「次に動く側」
+}
+async function attachChatTurns(orders) {
+  for (const o of orders) o.chatTurn = null;
+  try {
+    if (state.quoteChat === undefined || state.quoteChatTenant !== state.tenantId) {
+      const tenant = state.tenantId;
+      const [t] = await api("GET", `/rest/v1/tenants?id=eq.${tenant}&select=quote_chat`);
+      state.quoteChat = !!t?.quote_chat; state.quoteChatTenant = tenant;
+    }
+    const targets = orders.filter(chatOn);
+    if (!targets.length) return;
+    const by = new Map();
+    for (let i = 0; i < targets.length; i += 100) {
+      const rows = await api("GET", `/rest/v1/order_messages?tenant_id=eq.${state.tenantId}&order_id=in.(${targets.slice(i, i + 100).map((o) => o.id).join(",")})&select=order_id,sender,kind,answered_at,created_at&limit=5000`);
+      for (const m of rows || []) { if (!by.has(m.order_id)) by.set(m.order_id, []); by.get(m.order_id).push(m); }
+    }
+    for (const o of targets) o.chatTurn = chatTurn(o, by.get(o.id));
+  } catch { if (state.quoteChatTenant !== state.tenantId) { state.quoteChat = false; state.quoteChatTenant = state.tenantId; } /* やり取りの印だけあきらめる（列・表がまだ無いDBでも一覧は出す） */ }
+}
+const kickMailWorker = () => fetch(`${CONFIG.url}/functions/v1/send-order-emails`, { method: "POST", headers: { apikey: CONFIG.anonKey, Authorization: `Bearer ${CONFIG.anonKey}` } }).catch(() => {});
+
+/** やり取りの箱を作る。quoteForm＝今までの見積もりの入力欄（「見積もりを送る」を選んだときだけ出す）。
+ *  readOnly＝確定後・キャンセル後に、それまでのやり取りを読むだけ（メッセージが1つも無ければ箱ごと出さない） */
+function renderOrderChat(o, quoteForm, readOnly = false) {
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const when = (iso) => new Date(iso).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const wrap = mk('div', 'chat');
+  const head = mk('div', 'chat-head'); const turn = mk('span', 'chat-turn');
+  head.append(mk('p', 'qv-title', 'お客様とのやり取り'), turn);
+  const thread = mk('div', 'chat-thread'); thread.append(mk('p', 'chat-sys', '読み込み中…'));
+  wrap.append(head, thread);
+
+  const paint = (msgs, quotes) => {
+    if (readOnly) { if (!msgs.length) { wrap.remove(); return; } turn.hidden = true; }
+    const ev = [{ at: o.created_at, type: 'sys', text: '追加のご希望つきで、ご予約が入りました（未確定）' }];
+    for (const q of quotes) ev.push({ at: q.created_at, type: 'quote', q });
+    for (const r of o.change_requests || []) ev.push({ at: r.created_at, who: 'cust', type: 'msg', text: `修正のお願い：${(r.reasons || []).join('・')}${r.comment ? '\n' + r.comment : ''}`, photos: (r.images || []).length });
+    for (const m of msgs) ev.push(m.kind === 'question' ? { at: m.created_at, type: 'question', m } : { at: m.created_at, who: m.sender === 'shop' ? 'shop' : 'cust', type: 'msg', text: m.body, photos: (m.images || []).length });
+    ev.sort((a, b) => new Date(a.at) - new Date(b.at));
+    thread.replaceChildren();
+    for (const e of ev) {
+      if (e.type === 'sys') { thread.append(mk('p', 'chat-sys', `${when(e.at)}　${e.text}`)); continue; }
+      const mine = e.type !== 'msg' || e.who === 'shop';
+      const row = mk('div', 'chat-row ' + (mine ? 'mine' : 'them'));
+      row.append(mk('span', 'chat-meta', `${mine ? 'お店' : (o.customer_name || 'お客様') + ' 様'}　${when(e.at)}`));
+      if (e.type === 'msg') {
+        const b = mk('div', 'chat-bubble', e.text);
+        if (e.photos) b.append(mk('span', 'chat-photo', `📷 写真${e.photos}枚（「添付画像」に出ます）`));
+        row.append(b);
+      } else if (e.type === 'question') {
+        const c = mk('div', 'chat-card'); const x = e.m.question || {};
+        const st = mk('span', e.m.answer != null ? 'chat-st ok' : 'chat-st', e.m.answer != null ? '回答済み' : 'お客様の回答待ち');
+        c.append(mk('span', 'chat-tag q', '質問'), st, mk('p', 'chat-q', x.text));
+        if (e.m.answer != null) c.append(mk('p', 'chat-a', `→ ${e.m.answer}`));
+        else c.append(mk('p', 'chat-opts', x.type === 'choice' ? `選択肢：${(x.choices || []).join('／')}` : '自由に書いて答えてもらいます'));
+        row.append(c);
+      } else {
+        const q = e.q, cur = q.id === o.current_quote_id, c = mk('div', 'chat-card' + (cur ? '' : ' old'));
+        c.append(mk('span', 'chat-tag est', `お見積もり${q.revision > 1 ? `（${q.revision}回目）` : ''}`),
+          mk('span', q.accepted_at ? 'chat-st ok' : cur ? 'chat-st' : 'chat-st gray', q.accepted_at ? '確定済み' : cur ? (new Date(q.expires_at) <= new Date() ? '回答期限切れ' : 'お客様の確定待ち') : '古い見積もり'));
+        if ((q.shop_message || '').trim()) c.append(mk('p', 'chat-opts', q.shop_message));
+        if (Array.isArray(q.items)) for (const it of q.items) { const l = mk('div', 'chat-line'); l.append(mk('span', null, it.label), mk('span', null, it.amount == null ? '' : yen(it.amount))); c.append(l); }
+        const sum = mk('div', 'chat-line chat-sum'); sum.append(mk('span', null, '税込総額'), mk('span', null, yen(q.quoted_amount ?? q.amount))); c.append(sum);
+        if (Array.isArray(q.questions) && q.questions.length) c.append(mk('p', 'chat-opts', `質問 ${q.questions.length}件つき${cur ? '（確定するときに答えてもらいます）' : ''}`));
+        row.append(c);
+      }
+      thread.append(row);
+    }
+    if (readOnly) { thread.scrollTop = thread.scrollHeight; return; }
+    const t = chatTurn(o, msgs); o.chatTurn = t;
+    turn.className = 'chat-turn ' + (t === 'shop' ? 'me' : 'wait');
+    turn.textContent = t === 'shop' ? 'お店の番です' : 'お客様の返事待ち';
+    // 一覧の印も合わせる（送った直後に「お店の番」のまま残らないように）
+    let n = wrap.parentElement; while (n && !n.querySelector(':scope > .order-head')) n = n.parentElement;
+    const badge = n && n.querySelector(':scope > .order-head .status-badge.st-image:not(.photo-badge)');
+    if (badge) {
+      const base = badge.textContent.replace('・お店の番', ''), label = REVIEW[o.review_state] || '';
+      badge.textContent = t === 'shop' && label && base.startsWith(label) ? label + '・お店の番' + base.slice(label.length) : base;
+      badge.classList.toggle('st-myturn', t === 'shop');
+    }
+    thread.scrollTop = thread.scrollHeight;
+  };
+  const refresh = async () => {
+    try {
+      const [msgs, quotes] = await Promise.all([
+        api("GET", `/rest/v1/order_messages?tenant_id=eq.${state.tenantId}&order_id=eq.${o.id}&select=id,sender,kind,body,question,answer,answered_at,images,created_at&order=created_at.asc,id.asc`),
+        api("GET", `/rest/v1/order_quotes?tenant_id=eq.${state.tenantId}&order_id=eq.${o.id}&is_revision=is.false&select=id,revision,created_at,amount,quoted_amount,items,shop_message,questions,accepted_at,expires_at&order=revision.asc`),
+      ]);
+      paint(msgs || [], quotes || []);
+    } catch (e) { thread.replaceChildren(mk('p', 'chat-sys', `やり取りを読み込めませんでした（${e.message}）`)); }
+  };
+  refresh();
+  if (readOnly) {
+    wrap.append(mk('p', 'chat-closed', o.status === 'canceled' ? 'キャンセル済みのため、やり取りは閉じています。' : 'ご予約が確定したため、やり取りは閉じています。'));
+    return wrap;
+  }
+
+  // 送る欄：メッセージ／質問を送る／見積もりを送る
+  const comp = mk('div', 'chat-comp'); const kinds = mk('div', 'chat-kinds');
+  const panes = {}, tabs = {};
+  const pick = (k) => { for (const [n, b] of Object.entries(tabs)) b.classList.toggle('on', n === k); for (const [n, p] of Object.entries(panes)) p.hidden = n !== k; };
+  for (const [k, label] of [['msg', 'メッセージ'], ['q', '質問を送る'], ['est', o.quote ? '見積もりを作り直す' : '見積もりを送る']]) {
+    const b = mk('button', 'chat-kind', label); b.type = 'button'; b.onclick = () => pick(k); tabs[k] = b; kinds.append(b);
+  }
+  const err = mk('p', 'quote-error error'); err.setAttribute('role', 'status');
+  const send = async (button, name, args, done) => {
+    err.textContent = ''; button.disabled = true;
+    try {
+      const r = await api('POST', `/rest/v1/rpc/${name}`, args);
+      if (!r.ok) throw new Error(r.message);
+      toast(r.mailed ? '送りました（お客様にメールでお知らせします）' : '送りました（メールアドレスの無いご予約のため、お知らせメールは送りません）');
+      kickMailWorker(); done(); await refresh();
+    } catch (e) { err.textContent = e.message; }
+    button.disabled = false;
+  };
+  // メッセージ
+  const pm = mk('div', 'chat-pane chat-sendrow'); const ta = mk('textarea'); ta.rows = 2; ta.maxLength = 1000; ta.placeholder = 'お客様へのメッセージ';
+  const bm = mk('button', 'btn-primary', '送る'); bm.type = 'button';
+  bm.onclick = () => { const v = ta.value.trim(); if (!v) return; send(bm, 'fn_staff_send_order_message', { p_order: o.id, p_body: v }, () => { ta.value = ''; }); };
+  pm.append(ta, bm); panes.msg = pm;
+  // 質問カード
+  const pq = mk('div', 'chat-pane');
+  const qt = mk('input', 'qq-text'); qt.maxLength = 200; qt.placeholder = '質問（例：中のフルーツはどれにしますか？）';
+  const qk = mk('select'); qk.innerHTML = '<option value="choice">選んでもらう</option><option value="text">自由に書いてもらう</option>';
+  const cl = mk('div', 'chat-choices'), tools = mk('div', 'chat-tools');
+  const addC = (label = '') => { const r = mk('div', 'chat-choice'); const i = mk('input'); i.maxLength = 60; i.placeholder = '選択肢'; i.value = label; const x = mk('button', 'qi-del', '×'); x.type = 'button'; x.setAttribute('aria-label', 'この選択肢を消す'); x.onclick = () => r.remove(); r.append(i, x); cl.append(r); };
+  const syncQ = () => { const on = qk.value === 'choice'; cl.hidden = !on; tools.hidden = !on; };
+  const resetQ = () => { qt.value = ''; qk.value = 'choice'; cl.replaceChildren(); addC(); addC(); syncQ(); };
+  const ba = mk('button', 'btn-secondary', '＋ 選択肢を足す'); ba.type = 'button'; ba.onclick = () => addC();
+  const by = mk('button', 'btn-secondary', 'はい／いいえを入れる'); by.type = 'button'; by.onclick = () => { cl.replaceChildren(); addC('はい'); addC('いいえ'); };
+  tools.append(ba, by); qk.onchange = syncQ;
+  const bq = mk('button', 'btn-primary', '質問を送る'); bq.type = 'button';
+  bq.onclick = () => {
+    const text = qt.value.trim(), type = qk.value, choices = [...cl.querySelectorAll('input')].map((i) => i.value.trim()).filter(Boolean);
+    if (!text) { err.textContent = '質問の文を入れてください'; return; }
+    if (type === 'choice' && choices.length < 2) { err.textContent = '選択肢を2つ以上入れてください'; return; }
+    send(bq, 'fn_staff_send_order_question', { p_order: o.id, p_text: text, p_type: type, p_choices: type === 'choice' ? choices : null }, resetQ);
+  };
+  pq.append(qt, qk, cl, tools, bq); panes.q = pq; resetQ();
+  // 見積もり（今までの入力欄をそのまま使う）
+  const pe = mk('div', 'chat-pane'); pe.append(quoteForm); panes.est = pe;
+  comp.append(kinds, pm, pq, pe, err);
+  wrap.append(comp);
+  pick('msg');
+  return wrap;
+}
+
 /* お客様からの「修正のお願い」のうち、今の見積もりに対するもの（お店が作り直すまで残る・2026-10-20） */
 function pendingChange(o) {
   const id = o.pending ? o.pending.id : (o.review_state === 'quoted' ? o.current_quote_id : null);
@@ -1111,7 +1271,8 @@ function renderQuoteEditor(el,o) {
     p.append(kv('直してほしいところ', (ch.reasons || []).join('・')));
     if (ch.comment) p.append(kv('ひとこと', ch.comment));
     if ((ch.images || []).length) p.append(kv('写真', `${ch.images.length}枚（下の「添付画像」）`));
-    p.append(mk('p', 'qv-foot', o.pending ? '↓ 下の「変更後のお見積もりを作り直して送り直す」で直して、もう一度送ってください。（ご予約は前に確定した内容のままです）' : '↓ 下の「お見積もりを作り直して送る」で直して、もう一度送ってください。'));
+    p.append(mk('p', 'qv-foot', o.pending ? '↓ 下の「変更後のお見積もりを作り直して送り直す」で直して、もう一度送ってください。（ご予約は前に確定した内容のままです）'
+      : chatOn(o) ? '↓ 下の「見積もりを作り直す」で直して、もう一度送ってください。' : '↓ 下の「お見積もりを作り直して送る」で直して、もう一度送ってください。'));
     box.appendChild(p);
   }
   // 承諾済みの予約に出し直した見積もり（お客様の承諾待ち）。承諾されるまで、ご予約は下の「今のお見積もり」のまま（2026-12-01）
@@ -1325,6 +1486,14 @@ function renderQuoteEditor(el,o) {
         await loadOrders();
       } catch (error) {err.textContent=error.message;button.disabled=false;}
     };
+    // チャット型：ひとことはメッセージで送るので欄を出さない。入力欄は「見積もりを送る」を選んだときだけ出す
+    if (chatOn(o) && !requote) {
+      const sm = form.querySelector('.quote-shopmsg'); sm.value = ''; sm.closest('label').hidden = true;
+      form.querySelector('.qv-title').hidden = true;
+      box.appendChild(renderOrderChat(o, form));
+      el.appendChild(box);
+      return;
+    }
     if (requote) {
       const open = mk('button', 'btn-secondary requote-open', pend ? '変更後のお見積もりを作り直して送り直す' : '内容・金額を変更する（お見積もりを送り直す）');
       open.type = 'button';
@@ -1334,6 +1503,7 @@ function renderQuoteEditor(el,o) {
     }
     box.appendChild(form);
   }
+  if (state.quoteChat && !chatOn(o)) box.appendChild(renderOrderChat(o, null, true));
   el.appendChild(box);
 }
 /** 現在の登録宛先へ確認メール1通を積む。配達完了とは表示しない。 */

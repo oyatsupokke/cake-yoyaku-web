@@ -1,0 +1,105 @@
+/* 読みもの（/lp/guide/）共通。色と部品はLP（web/lp/index.html）に合わせている */
+:root{
+  --bg:#fbf7f2; --paper:#ffffff; --tint:#f5ebe4; --pink:#fbeceb; --pinkline:#f3d9d6;
+  --ink:#2a211e; --sub:#6e605a; --mute:#a3958e; --line:#eadfd6;
+  --red:#b93f4a; --red-d:#962f39; --red-l:#fbeceb; --green:#5d7a5a; --green-l:#e9efe6;
+  --r:18px; --shadow:0 10px 30px rgba(80,40,40,.08);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Noto Sans JP",system-ui,sans-serif;line-height:1.9;font-size:16px;-webkit-font-smoothing:antialiased}
+img{max-width:100%;display:block}
+a{color:inherit}
+.wrap{max-width:1120px;margin:0 auto;padding:0 20px}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:14px 26px;border-radius:999px;font-weight:700;text-decoration:none;border:2px solid var(--red);font-size:16px}
+.btn-p{background:var(--red);color:#fff}.btn-p:hover{background:var(--red-d)}
+.btn-o{color:var(--red);background:#fff}
+
+/* ヘッダー */
+.g-head{position:sticky;top:0;z-index:50;background:rgba(250,247,242,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.g-head .wrap{display:flex;align-items:center;gap:24px;height:64px}
+.g-head .logo img{height:26px}
+.g-head nav{display:flex;gap:22px;margin-left:auto;font-size:14px;font-weight:500}
+.g-head nav a{text-decoration:none;color:var(--sub)}
+.g-head nav a:hover{color:var(--red)}
+.g-head .btn{padding:9px 18px;font-size:14px;white-space:nowrap}
+@media(max-width:720px){.g-head nav{display:none}.g-head .btn{margin-left:auto}.g-head .wrap{height:58px}.g-head .logo img{height:20px}}
+
+/* 本文 */
+.g-article{max-width:760px;margin:0 auto;padding:40px 20px 80px}
+.g-crumb{font-size:13px;color:var(--mute);margin:0 0 18px}
+.g-crumb a{color:var(--sub)}
+.g-eyebrow{color:var(--red);font-weight:700;letter-spacing:.12em;font-size:13px;margin:0 0 10px}
+.g-article h1{font-size:clamp(25px,4.6vw,36px);line-height:1.5;margin:0 0 16px;font-weight:900;letter-spacing:.02em}
+.g-meta{font-size:13px;color:var(--mute);margin:0 0 28px}
+.g-lead{font-size:17px;color:var(--sub);margin:0 0 32px}
+.g-article h2{font-size:clamp(21px,3.4vw,27px);line-height:1.55;margin:64px 0 18px;font-weight:900;padding-top:8px;border-top:3px solid var(--pinkline);scroll-margin-top:84px}
+.g-article h3{font-size:18px;line-height:1.6;margin:34px 0 8px}
+.g-article p{margin:0 0 18px}
+.g-article ul,.g-article ol{margin:0 0 20px;padding-left:1.4em}
+.g-article li{margin:6px 0}
+.g-article strong{background:linear-gradient(transparent 62%,var(--pink) 62%)}
+.g-toc{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:22px 26px;margin:0 0 8px}
+.g-toc b{display:block;font-size:14px;color:var(--sub);margin-bottom:6px}
+.g-toc ol{margin:0;padding-left:1.4em}
+.g-toc a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--pinkline)}
+.g-toc a:hover{color:var(--red)}
+.g-box{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:22px 26px;margin:0 0 24px;box-shadow:var(--shadow)}
+.g-box > :last-child{margin-bottom:0}
+.g-box.tint{background:var(--pink);border-color:var(--pinkline);box-shadow:none}
+.g-note{font-size:14px;color:var(--sub)}
+
+/* 表 */
+.g-table{overflow-x:auto;margin:0 0 24px;border:1px solid var(--line);border-radius:14px;background:var(--paper)}
+.g-table table{border-collapse:collapse;width:100%;min-width:640px;font-size:14.5px;line-height:1.7}
+.g-table th,.g-table td{padding:12px 14px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+.g-table thead th{background:var(--tint);font-size:13px;white-space:nowrap}
+.g-table tbody th{white-space:nowrap;font-weight:700}
+.g-table tr:last-child th,.g-table tr:last-child td{border-bottom:0}
+.g-table tr.me th,.g-table tr.me td{background:var(--red-l)}
+/* 狭い画面では、表を1行ずつのカードにする */
+@media(max-width:700px){
+  .g-table{border:0;background:none;overflow:visible}
+  .g-table table{min-width:0;display:block}
+  .g-table thead{display:none}
+  .g-table tbody{display:block}
+  .g-table tr{display:block;background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin:0 0 10px}
+  .g-table tr.me{background:var(--red-l);border-color:var(--pinkline)}
+  .g-table tbody th,.g-table td{display:block;border:0;padding:0;background:none !important;white-space:normal}
+  .g-table tbody th{font-size:16px;margin-bottom:6px}
+  .g-table tbody th br{display:none}
+  .g-table td{margin-top:8px}
+  .g-table td br{display:none}
+  .g-table td::before{content:attr(data-l);display:block;font-size:12px;font-weight:700;color:var(--red);letter-spacing:.04em}
+}
+
+/* 確認リスト */
+.g-check{list-style:none;padding:0;margin:0 0 24px;counter-reset:c}
+.g-check li{counter-increment:c;position:relative;background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:16px 18px 16px 58px;margin:0 0 10px}
+.g-check li::before{content:counter(c);position:absolute;left:16px;top:16px;width:28px;height:28px;border-radius:50%;background:var(--red);color:#fff;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center}
+.g-check b{display:block}
+.g-check span{display:block;font-size:14.5px;color:var(--sub)}
+
+/* よくある質問 */
+.g-faq details{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:16px 20px;margin:0 0 10px}
+.g-faq summary{font-weight:700;cursor:pointer}
+.g-faq details p{margin:12px 0 0;color:var(--sub)}
+
+/* 最後の案内 */
+.g-cta{background:var(--ink);color:#fff;border-radius:var(--r);padding:36px 26px;margin:56px 0 0;text-align:center}
+.g-cta h2{border:0;margin:0 0 10px;padding:0;color:#fff}
+.g-cta p{color:#e9ddd6;margin:0 0 20px}
+.g-cta .row{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+
+/* フッター（LPと同じ並び） */
+.site-foot{background:var(--paper);border-top:1px solid var(--line);padding:56px 0 28px;font-size:14px;color:var(--sub)}
+.foot-grid{display:grid;grid-template-columns:1.4fr 1fr 1fr 1.3fr;gap:32px}
+.foot-brand img{height:26px;margin-bottom:12px}
+.foot-brand p{margin:0;line-height:1.8}
+.site-foot nav{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.site-foot nav b{color:var(--ink);font-size:13px;margin-bottom:2px}
+.site-foot a{color:var(--sub);text-decoration:none}
+.site-foot a:hover{color:var(--red);text-decoration:underline}
+.foot-copy{text-align:center;margin:40px 0 0;font-size:12px;color:var(--mute)}
+@media(max-width:860px){.foot-grid{grid-template-columns:1fr 1fr}.foot-brand{grid-column:1/-1}}
+@media(max-width:420px){.foot-grid{grid-template-columns:1fr}}

@@ -1580,6 +1580,12 @@ function renderQuoteEditor(el,o) {
     if (chatOn(o) && !requote) {
       const sm = form.querySelector('.quote-shopmsg'); sm.value = ''; sm.closest('label').hidden = true;
       form.querySelector('.qv-title').hidden = true;
+      // 質問は「質問を送る」で聞くので、見積もりの中の質問欄は出さない（2026-12-04 まりほ「2つあるとわけわからん」）。
+      // 前の見積もりに質問が入っているときだけは出す（見えないまま送り直さないように）
+      if (!questions.length) {
+        const ql = form.querySelector('.qq-list'); ql.hidden = true;
+        ql.previousElementSibling.hidden = true; form.querySelector('.qq-add').hidden = true;
+      }
       box.appendChild(renderOrderChat(o, form));
       el.appendChild(box);
       return;

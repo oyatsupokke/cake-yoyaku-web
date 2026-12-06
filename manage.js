@@ -555,6 +555,15 @@ function renderQuote(o, list, btn) {
   } else if (asking && o.status !== 'canceled' && !q.change_requested) {
     list.appendChild(el('p', null, o._requote ? '変更のお見積もりは、ご回答期限を過ぎています。ご予約は前に確定した内容のままです。変更をご希望の場合は、お店へご連絡ください。' : '回答期限を過ぎています。お店へご連絡ください。'));
   }
+  // チャット型の店：見積もり欄（内訳・回答・了承・確定ボタン）をまるごと、やり取りの中のお見積もりの吹き出しに入れる
+  // （2026-12-06 まりほ「全部このチャットの中で完結して欲しい」）。動かすのは同じ部品なので、確定の処理・確かめは今までどおり
+  if (state.chat && asking && !o._requote && acceptBtn) {
+    const hint = acceptBtn.nextElementSibling;
+    box.append(acceptBtn);
+    if (hint && hint.classList.contains('action-hint')) box.append(hint);
+    box.classList.add('quote-in-chat');
+    o._chatQuoteBox = box;
+  }
   refresh();
 }
 
@@ -618,7 +627,7 @@ function photoPicker(max, onChange) {
 
 /* お店とのやり取り（チャット型の店・2026-12-03 まりほ「DMみたいにチャットみたいになってるのが一番使いやすい」）。
  * 確定前のあいだ、メッセージ（写真3枚まで・見積もりが出る前でも）を送り、お店からの質問カードに答えられる。
- * 見積もりの確定は、今までどおり上の「お見積もり」の箱のボタンだけ（ここで「OKです」と書いても確定にはならない）。 */
+ * 見積もりの確定は「お見積もり」の欄のボタンだけ（ここで「OKです」と書いても確定にはならない）。確定前の見積もりは、その欄ごとこの中に置く（2026-12-06）。 */
 function renderChat(o, list) {
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const wrap = el('div', 'chat');
@@ -658,6 +667,8 @@ function renderChat(o, list) {
         if (pics.length) { const g = el('span', 'chat-pics'); for (const u of pics) { const a = el('a'); a.href = u; a.target = '_blank'; a.rel = 'noopener'; const im = el('img'); im.src = u; im.alt = '画像'; a.append(im); g.append(a); } b.append(g); }
         else if (e.photos) b.append(el('span', 'chat-photo', `📷 ${e.who === 'shop' ? '画像' : '写真'}${e.photos}枚`));
         row.append(b);
+      } else if (e.type === 'quote' && e.h.revision === curRev && o._chatQuoteBox) {
+        row.classList.add('chat-row-quote'); row.append(o._chatQuoteBox);   // 同じ部品を置き直すので、描き直しても入力は消えない
       } else if (e.type === 'quote') {
         const cur = e.h.revision === curRev, c = el('div', 'chat-card' + (cur ? '' : ' old'));
         c.append(el('span', 'chat-tag est', `お見積もり${e.h.revision > 1 ? `（${e.h.revision}回目）` : ''}`),
@@ -732,7 +743,7 @@ function renderChat(o, list) {
     };
     row.append(ta, send);
     comp.append(row, err, el('p', 'action-hint', o.review_state === 'quoted'
-      ? '直してほしいところ・ご質問は、ここから送れます。メッセージを送っただけでは、ご予約は確定しません（確定は上の「お見積もり」のボタンから）。'
+      ? '直してほしいところ・ご質問は、ここから送れます。メッセージを送っただけでは、ご予約は確定しません（確定は、お見積もりの中の「予約を確定する」ボタンから）。'
       : 'ご質問・補足は、ここから送れます。お店からの返事は、メールでもお知らせします。'));
     mountPicker();
     wrap.append(comp);

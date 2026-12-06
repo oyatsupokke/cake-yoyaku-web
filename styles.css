@@ -599,6 +599,8 @@ label.pick .pick-sample { flex: 0 0 auto; margin: -4px 0; }
 .chat-st { float: right; font-size: .74rem; font-weight: 700; color: #8a4b00; margin-left: 10px; }
 .chat-st.ok { color: #1d6b2c; }
 .chat-st.gray { color: #888; }
+.chat-row.chat-row-quote { max-width: 100%; width: 100%; }
+.chat-row .quote-box.quote-in-chat { width: 100%; box-sizing: border-box; margin: 0; text-align: left; border: 1.5px solid #cfcfcf; border-radius: 12px; background: #fff; }
 .chat-q { font-weight: 700; margin: 6px 0 2px; clear: both; overflow-wrap: anywhere; white-space: pre-wrap; }
 .chat-a { font-weight: 700; margin: 4px 0 0; overflow-wrap: anywhere; }
 .chat-opts { font-size: .84rem; color: #666; margin: 4px 0 0; white-space: pre-wrap; clear: both; overflow-wrap: anywhere; }
@@ -629,3 +631,4 @@ label.pick .pick-sample { flex: 0 0 auto; margin: -4px 0; }
 .status-badge.st-myturn { background: #ffe9c7; color: #8a4b00; }
 .chat .chat-sendrow > button { flex: 0 0 auto; width: auto !important; margin: 0 !important; }
 .chat .chat-sendrow > textarea { flex: 1 1 0; width: auto; min-width: 0; }
+.chat-thread:has(.quote-in-chat) { max-height: none; }

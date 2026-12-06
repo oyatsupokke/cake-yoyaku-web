@@ -274,6 +274,10 @@ function renderOrder() {
   $("shop-name").textContent = t.name;
   document.title = `ご予約の確認・変更・キャンセル | ${t.name}`;
 
+  // 前に描いたときにたたみの中へ移した「ご予約内容」を元の場所に戻す（action-list を空にすると一緒に消えるため）
+  const detail = $("order-detail"), fold = $("order-fold");
+  if (fold) { $("action-area").before(detail); fold.remove(); }
+  $("order-title").textContent = "ご予約内容";
   const chip = $("status-chip");
   chip.textContent = o.status === 'canceled' ? STATUS_LABEL[o.status] : ({requested:'追加希望の確認待ち・予約未確定',quoted:'見積もりへの承諾待ち・予約未確定',accepted:'追加希望・予約確定'}[o.review_state] || STATUS_LABEL[o.status] || o.status);
   if (cardUnpaid(o)) chip.textContent = "お支払い待ち";
@@ -385,6 +389,15 @@ function renderOrder() {
         : 'このご依頼を取り下げて、ご予約をキャンセルしますか？\n（内容を直したいだけなら「修正をお願いする」から）')) await quoteAction('fn_decline_custom_order',{p_token:TOKEN});
     });
   } else if (state.chat && (state.chat.messages || []).length) renderChat(o, list);   // 確定後・キャンセル後は読むだけ
+  // チャット型の店で確定前のあいだは、上から 状態 → お店とのやり取り → ご予約内容（たたむ）（2026-12-06 まりほ「チャットなのか内容なのかごっちゃ」）
+  const chatBox = list.querySelector('.chat');
+  if (chatBox && ['requested', 'quoted'].includes(o.review_state) && o.status !== 'canceled') {
+    const d = document.createElement('details'); d.id = 'order-fold'; d.className = 'order-fold';
+    const sm = document.createElement('summary'); sm.textContent = 'ご予約内容を見る';
+    d.append(sm, detail);
+    chatBox.after(d);
+    $("order-title").textContent = `No.${o.order_number}`;
+  }
   // やり取りの箱を出したときは、履歴もその中に並ぶ
   if (!list.querySelector('.chat') && o.quote && Array.isArray(o.quote.history) && o.quote.history.length) renderQuoteHistory(o.quote.history, list);
 
@@ -437,14 +450,26 @@ function renderOrder() {
 /* お見積もり（2026-10-20）：内訳（1行ずつ）・仕上がりの条件・お店からの質問（選ぶ／自由に書く）・ひとこと・了承のチェック。
  * 金額の付いた選択肢を選ぶと、その場で内訳と合計が変わる。確定はサーバーで回答から計算し直す（画面の数字は使わない）。
  * 内訳の無い古い見積もりは、これまでどおり対応内容の文を出す。 */
+function fmtShortDate(iso) {
+  const d = new Date(iso);
+  const p = Object.fromEntries(new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', weekday: 'short' }).formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.month}/${p.day}（${p.weekday}）`;
+}
 function renderQuote(o, list, btn) {
   const q = o.quote, el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const box = el('div', 'confirm-box quote-box');
-  box.append(el('h3', null, o._requote ? 'ご予約内容の変更のお見積もり' : q.revision > 1 ? 'お見積もり（更新）' : 'お見積もり'));
-  if (o._requote) box.classList.add('quote-box-requote');
   const asking = o.review_state === 'quoted';
+  // チャット型の店：やり取りの吹き出しに入れる見積もりは、内訳・合計・了承のチェック・確定ボタンだけにする（見出し・説明文・ひとこと欄は出さない・2026-12-06 まりほ）
+  const inChat = !!(state.chat && asking && !o._requote && q.can_accept);
+  if (inChat) {
+    const top = el('div', 'quote-chat-top');
+    top.append(el('span', 'chat-tag est', `お見積もり${q.revision > 1 ? `（${q.revision}回目）` : ''}`), el('span', 'quote-chat-exp', `${fmtShortDate(q.expires_at)}までにご回答ください`));
+    box.append(top);
+  } else box.append(el('h3', null, o._requote ? 'ご予約内容の変更のお見積もり' : q.revision > 1 ? 'お見積もり（更新）' : 'お見積もり'));
+  if (o._requote) box.classList.add('quote-box-requote');
   let acceptBtn = null;
-  if (o._requote) box.append(el('p', 'quote-lead', `お店から、ご予約内容の変更のお見積もりが届いています。いまのご予約は、前に確定した内容と金額（${yen(q.current_amount)}）のまま有効です。`));
+  if (inChat) { /* 説明文は出さない */ }
+  else if (o._requote) box.append(el('p', 'quote-lead', `お店から、ご予約内容の変更のお見積もりが届いています。いまのご予約は、前に確定した内容と金額（${yen(q.current_amount)}）のまま有効です。`));
   else if (asking) box.append(el('p', 'quote-lead', q.revision > 1 ? 'お見積もりを作り直してお送りしました。内容と金額をご確認ください。' : 'ご希望のデザインについて、お見積もりをお送りしました。内容と金額をご確認ください。'));
   if ((q.shop_message || '').trim()) { box.append(el('p', 'quote-sub', 'お店からのひとこと')); box.append(el('p', 'quote-desc quote-shopmsg', q.shop_message)); }
   const items = Array.isArray(q.items) ? q.items : null;
@@ -482,7 +507,7 @@ function renderQuote(o, list, btn) {
     box.append(el('p', 'quote-desc', q.description));
   }
   box.append(sum);
-  if (asking) box.append(el('p', 'quote-exp', `ご回答期限：${fmtQuoteDeadline(q.expires_at)}まで`));
+  if (asking && !inChat) box.append(el('p', 'quote-exp', `ご回答期限：${fmtQuoteDeadline(q.expires_at)}まで`));
   // 承諾後：回答・ひとことを表示（内訳の無い古い見積もりは description に入っている）
   if (!asking && items && Array.isArray(q.answers) && q.answers.length) {
     box.append(el('p', 'quote-sub', 'ご質問へのご回答'));
@@ -524,8 +549,9 @@ function renderQuote(o, list, btn) {
       }
       form.append(f);
     });
-    const cm = el('label', 'quote-comment'); cm.append(el('span', null, 'お店へのひとこと（任意）'));
-    const comment = document.createElement('textarea'); comment.rows = 2; comment.maxLength = 1000; cm.append(comment); form.append(cm);
+    // ひとこと欄：チャット型ではメッセージで送れるので出さない
+    const comment = document.createElement('textarea'); comment.rows = 2; comment.maxLength = 1000;
+    if (!inChat) { const cm = el('label', 'quote-comment'); cm.append(el('span', null, 'お店へのひとこと（任意）'), comment); form.append(cm); }
     const ag = el('label', 'quote-agree'); const agree = document.createElement('input'); agree.type = 'checkbox';
     ag.append(agree, el('span', null, '上記の内容と金額を了承しました')); form.append(ag);
     const err = el('p', 'quote-error'); form.append(err);
@@ -557,10 +583,10 @@ function renderQuote(o, list, btn) {
   }
   // チャット型の店：見積もり欄（内訳・回答・了承・確定ボタン）をまるごと、やり取りの中のお見積もりの吹き出しに入れる
   // （2026-12-06 まりほ「全部このチャットの中で完結して欲しい」）。動かすのは同じ部品なので、確定の処理・確かめは今までどおり
-  if (state.chat && asking && !o._requote && acceptBtn) {
+  if (inChat && acceptBtn) {
     const hint = acceptBtn.nextElementSibling;
     box.append(acceptBtn);
-    if (hint && hint.classList.contains('action-hint')) box.append(hint);
+    if (hint && hint.classList.contains('action-hint')) { hint.textContent = '押した時点で、この内容と金額でご予約が確定します。'; box.append(hint); }
     box.classList.add('quote-in-chat');
     o._chatQuoteBox = box;
   }
@@ -660,7 +686,7 @@ function renderChat(o, list) {
       if (e.type === 'sys') { thread.append(el('p', 'chat-sys', e.text)); continue; }
       const mine = e.who === 'cust';
       const row = el('div', 'chat-row ' + (mine ? 'mine' : 'them'));
-      row.append(el('span', 'chat-meta', `${mine ? '' : 'お店　'}${e.at ? fmtQuoteDeadline(e.at) : ''}`));
+      row.append(el('span', 'chat-meta', `${mine ? '' : ((state.data.tenant && state.data.tenant.name) || 'お店') + '　'}${e.at ? fmtQuoteDeadline(e.at) : ''}`));   // 「お店」でなく店名（2026-12-06 まりほ）
       if (e.type === 'msg') {
         const b = el('div', 'chat-bubble', e.text);
         const pics = (e.ids || []).map((id) => (state.imageUrls || new Map()).get(id)).filter(Boolean);

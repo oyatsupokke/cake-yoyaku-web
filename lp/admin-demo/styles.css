@@ -601,6 +601,16 @@ label.pick .pick-sample { flex: 0 0 auto; margin: -4px 0; }
 .chat-st.gray { color: #888; }
 .chat-row.chat-row-quote { max-width: 100%; width: 100%; }
 .chat-row .quote-box.quote-in-chat { width: 100%; box-sizing: border-box; margin: 0; text-align: left; border: 1.5px solid #cfcfcf; border-radius: 12px; background: #fff; }
+.quote-chat-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.quote-chat-exp { font-size: .78rem; color: #8a4b00; font-weight: 700; }
+.chat-row .quote-box.quote-in-chat .btn-primary { width: 100%; margin-top: 8px; }
+/* 確定前のあいだ、ご予約内容はやり取りの下にたたんでおく（2026-12-06） */
+.order-fold { margin: 4px 0 12px; border: 1px solid var(--line, #e5dce0); border-radius: 12px; background: #fff; }
+.order-fold > summary { cursor: pointer; padding: 12px 14px; font-weight: 700; font-size: .95rem; list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.order-fold > summary::-webkit-details-marker { display: none; }
+.order-fold > summary::after { content: "▼"; flex: none; font-size: .75rem; color: #888; }
+.order-fold[open] > summary::after { content: "▲"; }
+.order-fold > .confirm-box { margin: 0; border: 0; border-top: 1px solid var(--line, #e5dce0); border-radius: 0 0 12px 12px; }
 .chat-q { font-weight: 700; margin: 6px 0 2px; clear: both; overflow-wrap: anywhere; white-space: pre-wrap; }
 .chat-a { font-weight: 700; margin: 4px 0 0; overflow-wrap: anywhere; }
 .chat-opts { font-size: .84rem; color: #666; margin: 4px 0 0; white-space: pre-wrap; clear: both; overflow-wrap: anywhere; }
@@ -631,4 +641,5 @@ label.pick .pick-sample { flex: 0 0 auto; margin: -4px 0; }
 .status-badge.st-myturn { background: #ffe9c7; color: #8a4b00; }
 .chat .chat-sendrow > button { flex: 0 0 auto; width: auto !important; margin: 0 !important; }
 .chat .chat-sendrow > textarea { flex: 1 1 0; width: auto; min-width: 0; }
-.chat-thread:has(.quote-in-chat) { max-height: none; }
+/* 見積もりが入っているあいだは少し高く（確定ボタンまで見えるように）。それ以上は欄の中でスクロール＝やり取りが増えてもページは伸びない */
+.chat-thread:has(.quote-in-chat) { max-height: min(75vh, 720px); }

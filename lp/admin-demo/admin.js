@@ -1194,7 +1194,7 @@ function renderOrderChat(o, quoteForm, readOnly = false) {
       if (e.type === 'sys') { thread.append(mk('p', 'chat-sys', `${when(e.at)}　${e.text}`)); continue; }
       const mine = e.type !== 'msg' || e.who === 'shop';
       const row = mk('div', 'chat-row ' + (mine ? 'mine' : 'them'));
-      row.append(mk('span', 'chat-meta', `${mine ? 'お店' : (o.customer_name || 'お客様') + ' 様'}　${when(e.at)}`));
+      row.append(mk('span', 'chat-meta', `${mine ? (state.tenantName || 'お店') : (o.customer_name || 'お客様') + ' 様'}　${when(e.at)}`));   // 「お店」でなく店名（2026-12-06 まりほ）
       if (e.type === 'msg') {
         const b = mk('div', 'chat-bubble', e.text);
         const pics = (e.ids || []).map((id) => imgUrl.get(id)).filter(Boolean);

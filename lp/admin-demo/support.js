@@ -2,7 +2,7 @@
 const SUPPORT_EMAIL = 'support@cakebook.jp';
 const SUPPORT_TYPES = {
  guided: { label: '初期設定サポート（60分）', price: '5,500円（税込）／1回' },
- setup: { label: '初期設定代行', price: '12,000円（税込）／1店舗（範囲外は事前見積もり）' },
+ setup: { label: '初期設定代行', price: '22,000円（税込・キャンペーン価格／通常55,000円）／1店舗（範囲外は事前見積もり）' },
  illustration: { label: 'イラスト作成のご相談', price: '商品点数・必要なイラストの内容に応じて個別見積もり' },
  question: { label: '通常のお問い合わせ・不具合報告', price: 'お問い合わせの送信は無料です' },
 };

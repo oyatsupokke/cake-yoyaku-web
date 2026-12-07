@@ -1,0 +1,7 @@
+/* CHOOSY CAKE さま向けの見本の帯（2026-12-07）。手で書いてよいファイル */
+.actual-demo-banner{background:#fff4d9;color:#574020;padding:10px 18px;position:relative;z-index:1000;font:13px/1.7 sans-serif;border-bottom:1px solid #dfc886;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.actual-demo-banner nav{margin-left:auto;display:flex;align-items:center;gap:12px}
+.actual-demo-banner nav a{color:#694626;text-decoration:underline}
+.actual-demo-banner button{border:1px solid #cab283;background:#fff;padding:5px 10px;border-radius:6px;cursor:pointer}
+.actual-demo-banner strong{white-space:nowrap;background:#694626;color:#fff;border-radius:4px;padding:0 8px}
+@media print{.actual-demo-banner{display:none}}

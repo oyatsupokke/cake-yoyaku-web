@@ -751,3 +751,11 @@ body.onboarding-setup #date-nav, body.onboarding-setup #tab-calendar, body.onboa
 .quote-view-pending { border-color: #e0a84a; background: #fffaf0; }
 .quote-view-pending .requote-withdraw { margin-top: 10px; }
 .requote-open { margin-bottom: 12px; }
+/* お客様の払い方（2026-12-08） */
+.dl-methods label > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.dl-methods small { color: var(--mute); }
+.dl-cap { font-size: .8rem; color: var(--mute); }
+.dl-cap.ok { color: #24723f; }
+.dl-cap.warn { color: #a4471d; }
+.dl-methods label { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0; font-weight: normal; }
+.dl-methods input { margin-top: 3px; flex: none; }

@@ -197,7 +197,7 @@ async function squarePayments(body) {
   });
   return res.json().catch(() => ({ ok: false }));
 }
-async function startPrepay(e) {
+async function startPrepay(e, opts = {}) {
   const b = e?.currentTarget;
   if (b) { b.disabled = true; b.textContent = "お支払い画面を準備しています…"; }
   // 戻り先にはトークンを載せない（印だけ）。印→トークンはこのタブにだけ置く
@@ -207,11 +207,11 @@ async function startPrepay(e) {
   const back = `${location.origin}${location.pathname}?r=${encodeURIComponent(nonce)}`;
   // 事前払いの決済会社は店ごと（pokke＝Square／Stripe をつないだ店＝Stripe・2026-10-05）
   const r = state.data?.order?.payment?.provider === "stripe"
-    ? await deliveryPayments({ action: "checkout", manage_token: TOKEN, return_url: back })
+    ? await deliveryPayments({ action: "checkout", manage_token: TOKEN, return_url: back, switch: !!opts.switch })
     : await squarePayments({ action: "create", manage_token: TOKEN, return_url: back });
   if (r.ok && r.url) { location.href = r.url; return; }
   toast(r.message || "お支払い画面を開けませんでした。時間をおいてもう一度お試しください");
-  if (r.paid) await load();
+  if (r.paid || r.awaiting) await load();
   else if (b) { b.disabled = false; b.textContent = "事前にお支払いする"; }
 }
 /* ---------- 配送のカード払い（Stripe・2026-10-05） ----------
@@ -231,19 +231,44 @@ async function deliveryPayments(body) {
 const cardUnpaid = (o) => o?.status !== "canceled" &&
   (o?.delivery ? o.delivery.payment_status !== "paid"
     : !!o?.card_required && o.card_required.payment_status !== "paid" && !!o.card_required.payment_due_at);
-async function startCardPay(e) {
+async function startCardPay(e, opts = {}) {
   const b = e?.currentTarget;
   if (b) { b.disabled = true; b.textContent = "お支払い画面を準備しています…"; }
   const nonce = makeNonce();
   try { sessionStorage.setItem(PREPAY_RETURN_KEY(nonce), TOKEN); } catch { /* 戻ったあと「確認メールのリンクから」の案内になる */ }
   const back = `${location.origin}${location.pathname}?r=${encodeURIComponent(nonce)}`;
-  const r = await deliveryPayments({ action: "checkout", manage_token: TOKEN, return_url: back });
+  const r = await deliveryPayments({ action: "checkout", manage_token: TOKEN, return_url: back, switch: !!opts.switch });
   if (r.ok && r.url) { location.href = r.url; return; }
   toast(r.message || "お支払い画面を開けませんでした。時間をおいてもう一度お試しください");
-  if (r.paid || r.expired) await load();
+  if (r.paid || r.expired || r.awaiting) await load();
   else if (b) { b.disabled = false; b.textContent = "お支払いへ進む"; }
 }
 const hhmm = (iso) => { const d = new Date(iso); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+/* ---------- コンビニ払い・銀行振込の入金待ち（2026-12-08） ----------
+ * 支払い画面でコンビニ・振込を選ぶと、お店（コンビニ・銀行）で払うまで「入金待ち」。
+ * 案内（払込票・振込先）はStripeのページ。別の方法に変えるときは、今の払込票・振込先を無効にしてから新しい支払い画面へ */
+const LATER_WHAT = { konbini: "コンビニでのお支払い", bank_transfer: "お振込み" };
+const fmtDue = (iso) => {
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  return `${d.getMonth() + 1}月${d.getDate()}日（${"日月火水木金土"[d.getDay()]}）${hhmm(iso)}`;
+};
+function laterPayActions(o, btn, list) {
+  const lp = state.later;
+  const a = document.createElement("a");
+  a.className = "btn-primary"; a.textContent = "お支払いのしかたを見る";
+  if (lp.instructions_url) { a.href = lp.instructions_url; a.target = "_blank"; a.rel = "noopener"; list.appendChild(a); }
+  const p = document.createElement("p");
+  p.className = "action-hint";
+  p.textContent = lp.method === "bank_transfer"
+    ? `振込先はお客様ごとの専用の口座です。${fmtDue(lp.pay_by)}までに、${yen(lp.amount)}をお振り込みください。入金を確認すると${cardUnpaid(o) ? "ご予約が確定し、確認メールが届きます" : "お支払い済みになります"}。`
+    : `お支払い番号を控えて、${fmtDue(lp.pay_by)}までにコンビニでお支払いください。お支払いを確認すると${cardUnpaid(o) ? "ご予約が確定し、確認メールが届きます" : "お支払い済みになります"}。`;
+  list.appendChild(p);
+  btn("別の方法で払う", "btn-secondary", `カードなど別の方法に変えられます。今の${lp.method === "bank_transfer" ? "振込先" : "お支払い番号"}は使えなくなります。`, async (e) => {
+    if (!confirm(`今の${lp.method === "bank_transfer" ? "振込先" : "コンビニのお支払い番号"}を使えなくして、別の方法で払いますか？\n（もうお支払いになった場合は、押さずにお待ちください）`)) return;
+    if (cardUnpaid(o)) await startCardPay(e, { switch: true }); else await startPrepay(e, { switch: true });
+  });
+}
 function fmtDelivery(dl) {
   return `${fmtPickup(dl.delivery_date, dl.delivery_time || "指定なし")}`;
 }
@@ -280,7 +305,8 @@ function renderOrder() {
   $("order-title").textContent = "ご予約内容";
   const chip = $("status-chip");
   chip.textContent = o.status === 'canceled' ? STATUS_LABEL[o.status] : ({requested:'追加希望の確認待ち・予約未確定',quoted:'見積もりへの承諾待ち・予約未確定',accepted:'追加希望・予約確定'}[o.review_state] || STATUS_LABEL[o.status] || o.status);
-  if (cardUnpaid(o)) chip.textContent = "お支払い待ち";
+  if (state.later) chip.textContent = `${LATER_WHAT[state.later.method] || "お支払い"}待ち`;
+  else if (cardUnpaid(o)) chip.textContent = "お支払い待ち";
   else if (state.pendingQuote && o.status !== 'canceled') chip.textContent = '予約確定・変更のご確認待ち';
   chip.classList.toggle("canceled", o.status === "canceled");
 
@@ -310,7 +336,8 @@ function renderOrder() {
   // 見積もりを出したあとは「選択分（仮）」ではなく見積もりの総額を出す（金額が2つ並んで迷わないように・2026-10-19）
   const quoted = o.review_state === 'quoted' && o.quote;
   rows.push(`<div class="confirm-row total"><span class="k">${quoted ? 'お見積もりの総額（税込）' : o.review_state === 'requested' ? '選択分（税込・仮）' : dl ? '合計（税込・送料込み）' : '合計（税込）'}</span><span>${yen(quoted ? o.quote.amount : o.total_amount)}</span></div>`);
-  if (dl) row("お支払い", dl.payment_status === "paid" ? "お支払い済み"
+  if (state.later) row("お支払い", `${LATER_WHAT[state.later.method] || "お支払い"}をお待ちしています（${fmtDue(state.later.pay_by)}まで）`);
+  else if (dl) row("お支払い", dl.payment_status === "paid" ? "お支払い済み"
     : o.status === "canceled" ? "お支払いがなかったため、ご注文は取り消されました"
     : `まだお支払いいただいていません（${dl.payment_due_at ? hhmm(dl.payment_due_at) + "まで" : "ご注文から30分以内"}にお支払いください）`);
   else if (o.card_required && o.card_required.payment_status !== "paid") row("お支払い",
@@ -336,7 +363,8 @@ function renderOrder() {
     }
     return b;
   };
-  if (cardUnpaid(o))
+  if (state.later) laterPayActions(o, btn, list);
+  else if (cardUnpaid(o))
     btn(`お支払いへ進む（${yen(o.total_amount)}）`, "btn-primary",
       dl ? "お支払いが済むと、ご注文が確定し確認メールが届きます。" : "お支払いが済むと、ご予約が確定し確認メールが届きます。", startCardPay);
   else if (o.payment?.can_prepay && o.card_required)
@@ -1103,6 +1131,9 @@ async function load() {
     if (!r.ok) throw new Error(r.message || "ご予約が見つかりません");
     state.data = r;
     state.pendingQuote = null;
+    // コンビニ払い・銀行振込の入金待ち（2026-12-08）。読めなくても予約の確認・変更は使える
+    const lp = await rpc("fn_manage_later_payment", { p_token: TOKEN }).catch(() => null);
+    state.later = lp?.ok && lp.awaiting ? lp : null;
     state.chat = null;
     if (r.order.review_state && r.order.review_state !== 'none') {
       const cr = await rpc("fn_manage_order_messages", { p_token: TOKEN }).catch(() => null);
@@ -1117,12 +1148,15 @@ async function load() {
     if (q.get("pay") === "1") {
       q.delete("pay");
       history.replaceState(null, "", `${location.pathname}?${q}`);
-      if (cardUnpaid(r.order)) { startCardPay(); return; }
-      if (r.order.payment?.can_prepay) { startPrepay(); return; }
+      if (!state.later) {   // 入金待ち（コンビニ・振込）のときは案内を出したまま
+        if (cardUnpaid(r.order)) { startCardPay(); return; }
+        if (r.order.payment?.can_prepay) { startPrepay(); return; }
+      }
     }
     const paidNow = r.order.delivery ? r.order.delivery.payment_status === "paid"
       : r.order.card_required ? r.order.card_required.payment_status === "paid" : r.order.payment?.paid_amount > 0;
-    if (returned) toast(paidNow ? (r.order.delivery ? "お支払いを確認しました。ご注文が確定しました。確認メールをお送りします"
+    if (returned && !paidNow && state.later) toast(`${LATER_WHAT[state.later.method] || "お支払い"}を受け付けました。${fmtDue(state.later.pay_by)}までにお支払いください`);
+    else if (returned) toast(paidNow ? (r.order.delivery ? "お支払いを確認しました。ご注文が確定しました。確認メールをお送りします"
         : r.order.card_required ? "お支払いを確認しました。ご予約が確定しました。確認メールをお送りします" : "お支払いを確認しました。ありがとうございます")
       : "お支払いの確認に少し時間がかかっています。しばらくしてから開き直してください");
     if (returned && paidNow) kickMailWorker();

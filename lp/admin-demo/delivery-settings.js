@@ -61,7 +61,36 @@
     // 配送の欄：つながるまでは「先にカード払いでStripeをつなぐ」の案内。カード払いの欄：事前払いにチェックしたのに未接続なら注意
     el("dl-not-ready").classList.toggle("hidden", ready);
     el("dl-prepay-not-ready").classList.toggle("hidden", ready || window.payModeValue() === "store");
+    paintMethods();
   }
+
+  /* お客様の払い方（2026-12-08）。tenants.stripe_payment_methods（card は外せない）。
+   * 横に Stripe 側で使えるか（tenants.stripe_capabilities＝Webhook と「状態を更新」が書く）を出す */
+  const METHODS = ["card", "paypay", "konbini", "bank_transfer"];
+  const CAP = { card: "card_payments", paypay: "paypay_payments", konbini: "konbini_payments", bank_transfer: "jp_bank_transfer_payments" };
+  function paintMethods() {
+    const box = el("dl-methods");
+    if (!box) return;
+    const caps = tenant?.stripe_capabilities || null;
+    for (const m of METHODS) {
+      const span = box.querySelector(`[data-cap="${m}"]`);
+      const input = box.querySelector(`input[value="${m}"]`);
+      if (!span) continue;
+      let text = "", cls = "";
+      const st = m === "card" ? (tenant?.stripe_charges_enabled ? "active" : "inactive") : caps?.[CAP[m]];
+      if (!tenant?.stripe_account_id) text = "";
+      else if (st === "active") { text = "✓ 使えます"; cls = "ok"; }
+      else if (m === "card") text = "Stripeの登録が終わると使えます";
+      else if (!caps) text = "「状態を更新」を押すと、Stripeで使えるかを確かめます";
+      else if (st === "pending") text = "Stripeが確認中です";
+      else { text = input?.checked ? "⚠️ Stripeでオンにするまで、お客様には出ません" : "Stripeの「決済手段」でオンにすると使えます"; cls = input?.checked ? "warn" : ""; }
+      span.textContent = text;
+      span.className = `dl-cap ${cls}`;
+    }
+  }
+  /** 保存する値（admin.js の regField が使う）。並びは固定（変わっていないのに「変更あり」にしない） */
+  window.paymentMethodsValue = () =>
+    METHODS.filter((m) => m === "card" || el("dl-methods")?.querySelector(`input[value="${m}"]`)?.checked);
 
   /* 店頭受取のお支払い（3択）。保存は admin.js が2つの列（stripe_prepay_enabled・card_required）に分けて登録する */
   const PAY_HELP = {
@@ -123,6 +152,7 @@
       const j = await connect("refresh");
       tenant.stripe_charges_enabled = !!j.charges_enabled;
       if (j.requirements) tenant.stripe_requirements = j.requirements;
+      if (j.capabilities) tenant.stripe_capabilities = j.capabilities;
       if (!j.connected) tenant.stripe_account_id = null;
       paintStripe();
       window.renderStripeAlert?.(tenant);
@@ -165,6 +195,9 @@
       r.checked = r.value === mode;
       r.disabled = !!t.square_prepay_enabled;
     }
+    const chosenMethods = new Set(t.stripe_payment_methods || ["card", "paypay"]);
+    for (const input of el("dl-methods").querySelectorAll("input[type=checkbox]"))
+      input.checked = input.value === "card" || chosenMethods.has(input.value);
     paintPayMode();
     el("dl-free").value = s.free_over ?? "";
     el("dl-note").value = s.note || "";

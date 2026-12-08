@@ -36,6 +36,19 @@ const REVIEW = {requested:"追加希望・確認待ち",quoted:"見積もり・�
 const reviewPending = o => ['requested','quoted'].includes(o.review_state);
 // 配送・店頭受取の「カード払いのみ」の店の、注文直後の支払い待ち（払われると確定・30分で自動取り消し）。確認済にするのは払われてから
 const awaitingPay = o => o.payment_status !== "paid" && (o.fulfillment === "delivery" || (o.card_required && !!o.payment_due_at));
+// コンビニ払い・銀行振込を選んで入金待ちの支払い（2026-12-08）。無ければ null
+const laterPay = o => o.status === "canceled" || o.payment_status === "paid" ? null
+  : (o.order_payments || []).find((p) => p.status === "pending" && p.awaiting_since) || null;
+const LATER_NAME = { konbini: "コンビニ", bank_transfer: "銀行振込" };
+const laterPayText = (p) => {
+  const d = p.later_pay_by ? new Date(p.later_pay_by) : null;
+  return `入金待ち（${LATER_NAME[p.method] || "後払い"}${d && !isNaN(d) ? `・${d.getMonth() + 1}/${d.getDate()}まで` : ""}）`;
+};
+const laterPayBadge = (o) => {
+  const p = laterPay(o);
+  const required = o.fulfillment === "delivery" || o.card_required;
+  return p ? `<span class="status-badge st-unpaid" title="お客様が${LATER_NAME[p.method] || "後払い"}を選びました。${required ? "期限までに入金があると確定します（期限を過ぎると自動で取り消し）" : "期限までに入金がなければ店頭払いのままです"}">${esc(laterPayText(p))}</span>` : "";
+};
 
 const state = { session: null, tenantId: null, tenantName: "", date: null, orders: [], tab: "calendar",
   // お客様へのメール文面（設定タブ）。編集中の種類と、種類ごとの下書き
@@ -383,7 +396,7 @@ async function loadOrders() {
       : filter ? `&review_state=eq.${filter}&status=neq.canceled` : `&pickup_date=eq.${date}`) +
     // 探すときは受取日の新しい順（これからの予約・最近の予約が上に来る）
     (query ? `&order=pickup_date.desc,pickup_slot_label.asc,order_number.desc` : `&order=pickup_date.asc,pickup_slot_label.asc,order_number.asc`) +
-    `&select=*,quote:order_quotes!orders_current_quote_id_fkey(*),change_requests:order_quote_change_requests!order_quote_change_requests_order_id_fkey(id,quote_id,reasons,comment,images,answers,created_at),order_items!order_items_order_id_fkey(*,order_item_options!order_item_options_order_item_id_fkey(*)),order_answers!order_answers_order_id_fkey(*),order_images!order_images_order_id_fkey(id,path,question_id,note,created_at),order_previews!order_previews_order_id_fkey(id,path,created_at),order_refunds!order_refunds_order_id_fkey(amount,status,error,created_at),order_payments!order_payments_order_id_fkey(provider,status)`;
+    `&select=*,quote:order_quotes!orders_current_quote_id_fkey(*),change_requests:order_quote_change_requests!order_quote_change_requests_order_id_fkey(id,quote_id,reasons,comment,images,answers,created_at),order_items!order_items_order_id_fkey(*,order_item_options!order_item_options_order_item_id_fkey(*)),order_answers!order_answers_order_id_fkey(*),order_images!order_images_order_id_fkey(id,path,question_id,note,created_at),order_previews!order_previews_order_id_fkey(id,path,created_at),order_refunds!order_refunds_order_id_fkey(amount,status,error,created_at),order_payments!order_payments_order_id_fkey(provider,status,method,awaiting_since,later_pay_by)`;
   const orders = [];
   for (;;) {
     const page = await api("GET",path + `&limit=500&offset=${orders.length}`);
@@ -737,7 +750,8 @@ function fillOrderBody(el, o) {
     if (o.fulfillment !== "delivery")
       row("当日のお支払い", p.over > 0 ? `なし（${yen(p.over)} の返金が必要）` : p.due > 0 ? `${yen(p.due)}（差額）` : "なし");
   } else {
-    row("支払い", o.fulfillment === "delivery" || (o.card_required && o.payment_due_at) ? (o.status === "canceled" ? "お支払いなし（期限切れで取り消し）" : "支払い待ち（カード）") :
+    row("支払い", laterPay(o) ? `${laterPayText(laterPay(o))}・${o.fulfillment === "delivery" || o.card_required ? "期限までに入金がなければ自動で取り消し" : "入金がなければ店頭払い"}` :
+      o.fulfillment === "delivery" || (o.card_required && o.payment_due_at) ? (o.status === "canceled" ? "お支払いなし（期限切れで取り消し）" : "支払い待ち（カードなど）") :
       o.card_required ? (o.status === "canceled" ? "お支払いなし" : "カード払い（まだ払われていません・お客様が確認ページから払います）") :
       (o.payment_method === "store" ? "店頭払い" : o.payment_method) +
       (legacyOrder(o) ? "（旧フォームでのお支払い済みかは未照合）" : ""));
@@ -1026,11 +1040,13 @@ function deliveryBadges(o) {
   if (o.fulfillment !== "delivery") return "";
   const [, m, d] = String(o.delivery_date || "").split("-").map(Number);
   return `<span class="status-badge st-delivery" title="配送のご予約。一覧の日付は発送日です">🚚 配送・お届け ${m}/${d} ${esc(o.delivery_time || "")}</span>` +
-    (o.payment_status !== "paid" && o.status !== "canceled" ? `<span class="status-badge st-unpaid" title="お客様がカードで支払うと確定します。30分で払われなければ自動で取り消されます">支払い待ち</span>` : "");
+    (laterPay(o) ? laterPayBadge(o)
+      : o.payment_status !== "paid" && o.status !== "canceled" ? `<span class="status-badge st-unpaid" title="お客様がカードなどで支払うと確定します。30分で払われなければ自動で取り消されます">支払い待ち</span>` : "");
 }
 function prepayBadge(o) {
   const refunding = (o.order_refunds || []).some((r) => r.status === "pending");
-  if (!(o.paid_amount > 0)) return refunding ? `<span class="status-badge st-refund">返金処理中</span>` : cardRequiredBadge(o);
+  if (!(o.paid_amount > 0)) return refunding ? `<span class="status-badge st-refund">返金処理中</span>`
+    : o.card_required || o.fulfillment === "delivery" ? cardRequiredBadge(o) : laterPayBadge(o);
   if (o.fulfillment === "delivery" || o.card_required) return `<span class="status-badge st-prepaid" title="お客様がご注文のときにカード（Stripe）でお支払い済み">💳 カード払い済み</span>` +
     (refunding ? `<span class="status-badge st-refund">返金処理中</span>` : "");
   const p = prepayNumbers(o);
@@ -1042,6 +1058,7 @@ function prepayBadge(o) {
 /* 店頭受取の「カード払いのみ」の店の予約（2026-11-09）。注文直後は配送と同じ「支払い待ち」、見積もりの承諾後は「カード未払い」 */
 function cardRequiredBadge(o) {
   if (!o.card_required || o.fulfillment === "delivery" || o.payment_status === "paid" || o.status === "canceled") return "";
+  if (laterPay(o)) return laterPayBadge(o);
   return o.payment_due_at
     ? `<span class="status-badge st-unpaid" title="お客様がカードで支払うと確定します。30分で払われなければ自動で取り消されます">支払い待ち</span>`
     : `<span class="status-badge st-unpaid" title="お客様が予約の確認ページからカードで払います（期限なし）">カード未払い</span>`;
@@ -1058,7 +1075,7 @@ function renderRefundBox(el, o) {
     (o.paid_amount > 0 ? `<label class="field">返金する金額（円）
         <input class="refund-amount" type="number" min="1" max="${esc(o.paid_amount)}" step="1" value="${esc(p.over || o.paid_amount)}"></label>
       <button type="button" class="pill danger refund-btn">${PAY_PROVIDER(o)}で返金する</button>
-      <p class="small">お客様が払った方法（カード・PayPayなど）へ返金されます。取り消しはできません。</p>` : "");
+      <p class="small">お客様が払った方法（カード・PayPayなど）へ返金されます。取り消しはできません。コンビニ払い・銀行振込で払われた分は、Stripeがお客様に返金先の口座をメールで聞いてから返金します（それまで「返金処理中」）。</p>` : "");
   el.appendChild(box);
   box.querySelector(".refund-btn")?.addEventListener("click", async (e) => {
     const button = e.currentTarget;
@@ -1654,7 +1671,7 @@ async function loadKitchenRange() {
   try {
     const orders = [];
     for (;;) {
-      const page = await api("GET", `/rest/v1/orders?tenant_id=eq.${tenant}&pickup_date=gte.${from}&pickup_date=lte.${to}&order=pickup_date.asc,pickup_slot_label.asc,id.asc&select=*,quote:order_quotes!orders_current_quote_id_fkey(*),change_requests:order_quote_change_requests!order_quote_change_requests_order_id_fkey(id,quote_id,reasons,comment,images,answers,created_at),order_items!order_items_order_id_fkey(*,order_item_options!order_item_options_order_item_id_fkey(*)),order_answers!order_answers_order_id_fkey(*),order_images!order_images_order_id_fkey(id,path,question_id,note,created_at),order_previews!order_previews_order_id_fkey(id,path,created_at),order_refunds!order_refunds_order_id_fkey(amount,status,error,created_at),order_payments!order_payments_order_id_fkey(provider,status)&limit=500&offset=${orders.length}`);
+      const page = await api("GET", `/rest/v1/orders?tenant_id=eq.${tenant}&pickup_date=gte.${from}&pickup_date=lte.${to}&order=pickup_date.asc,pickup_slot_label.asc,id.asc&select=*,quote:order_quotes!orders_current_quote_id_fkey(*),change_requests:order_quote_change_requests!order_quote_change_requests_order_id_fkey(id,quote_id,reasons,comment,images,answers,created_at),order_items!order_items_order_id_fkey(*,order_item_options!order_item_options_order_item_id_fkey(*)),order_answers!order_answers_order_id_fkey(*),order_images!order_images_order_id_fkey(id,path,question_id,note,created_at),order_previews!order_previews_order_id_fkey(id,path,created_at),order_refunds!order_refunds_order_id_fkey(amount,status,error,created_at),order_payments!order_payments_order_id_fkey(provider,status,method,awaiting_since,later_pay_by)&limit=500&offset=${orders.length}`);
       if (generation !== kitchenGeneration || tenant !== state.tenantId || !$("kitchen-range-mode").checked) return;
       orders.push(...page.map(normalizeOrder)); if (page.length < 500) break;
     }
@@ -1880,6 +1897,8 @@ function kitchenPayLine(o) {
   } else if (o.store_paid_at) {
     const due = Math.max(total - store, 0);
     pay = `<strong>店頭で支払い済 ${yen(store)}</strong>（${storePaidDate(o)}）・` + (due > 0 ? `<strong>当日 ${yen(due)}</strong>（残り）` : "当日のお支払いなし");
+  } else if (laterPay(o)) {
+    pay = `<strong>${esc(laterPayText(laterPay(o)))} ${yen(total)}</strong>`;
   } else if ((o.card_required || o.fulfillment === "delivery") && o.payment_status !== "paid") {
     pay = `<strong>カード未払い ${yen(total)}</strong>（お客様のカード払い待ち）`;   // 店頭では受け取らない
   } else if (legacyOrder(o)) {
@@ -2421,6 +2440,9 @@ async function loadTenantForm() {
   // 店頭受取のお支払い（3択・delivery-settings.js）：お客様が選ぶ＝事前カード払い（任意・2026-10-05）／カード払いのみ（2026-11-09）
   regField("tenants", T, "stripe_prepay_enabled", $("dl-paymode"), { get: () => window.payModeValue() !== "store" });
   regField("tenants", T, "card_required", $("dl-paymode"), { get: () => window.payModeValue() === "required" });
+  // お客様の払い方（カード・PayPay・コンビニ・銀行振込。2026-12-08）
+  if (Array.isArray(t.stripe_payment_methods))
+    regField("tenants", T, "stripe_payment_methods", $("dl-methods"), { get: () => window.paymentMethodsValue() });
   // メール文面は4種ぶんを1つのjsonbにまとめて持つ（tokushoho・customer_form と同じ形）。
   // 代表の欄として「はじめの文」を登録し、値は mailTextsValue が4種ぶん組み立てる
   regField("tenants", T, "email_texts", $("t-mail-intro"), { get: mailTextsValue });

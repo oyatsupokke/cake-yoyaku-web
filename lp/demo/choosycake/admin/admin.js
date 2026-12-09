@@ -1585,12 +1585,12 @@ function renderQuoteEditor(el,o) {
       const description = form.querySelector('.quote-description').value.trim();
       const expiry = new Date(form.querySelector('.quote-expiry').value);
       const preview = itemsOut.map(it => `・${it.label}${it.amount == null ? '' : '　' + yen(it.amount)}`).join('\n') + (qs.length ? `\n\n質問：\n${qs.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}` : '');
-      if (!confirm(`税込総額 ${yen(amount)}${qs.some(x => (x.choices || []).some(c => c.amount)) ? '（お客様の回答で変わります）' : ''}\n回答期限 ${expiry.toLocaleString('ja-JP')}\n\n${preview}\n\n${requote ? 'この変更をお客様へメールで案内しますか？\n（承諾されるまで、ご予約は前の内容のままです）' : 'この内容をお客様へメールで案内しますか？'}`)) return;
+      if (!confirm(`税込総額 ${yen(amount)}${qs.some(x => (x.choices || []).some(c => c.amount)) ? '（お客様の回答で変わります）' : ''}\n回答期限 ${expiry.toLocaleString('ja-JP')}\n\n${preview}\n\n${requote ? 'この変更をお客様へメールで案内しますか？\n（承諾されるまで、ご予約は前の内容のままです）' : form.dataset.chat ? 'この見積もりをお客様へ送りますか？\n（やり取りの欄に出ます。お客様にはメールでもお知らせします）' : 'この内容をお客様へメールで案内しますか？'}`)) return;
       const button = form.querySelector('button[type=submit]'); button.disabled = true;
       try {
         const r = await api('POST','/rest/v1/rpc/fn_issue_order_quote',{p_order:o.id,p_amount:amount,p_description:description,p_expires_at:expiry.toISOString(),p_expected_quote:(requote ? pend?.id : o.current_quote_id) || null,p_items:itemsOut,p_questions:qs.length ? qs : null,p_shop_message:form.querySelector('.quote-shopmsg').value.trim() || null});
         if (!r.ok) throw new Error(r.message);
-        toast('見積もりを保存し、メール送信を受け付けました');
+        toast(form.dataset.chat ? '見積もりを送りました（お客様にはメールでもお知らせします）' : '見積もりを保存し、メール送信を受け付けました');
         await loadOrders();
       } catch (error) {err.textContent=error.message;button.disabled=false;}
     };
@@ -1598,6 +1598,10 @@ function renderQuoteEditor(el,o) {
     if (chatOn(o) && !requote) {
       const sm = form.querySelector('.quote-shopmsg'); sm.value = ''; sm.closest('label').hidden = true;
       form.querySelector('.qv-title').hidden = true;
+      // 送る先はやり取りの欄。メールは「届きました」のお知らせなので、ボタンは「メールで案内」と書かない（2026-12-09 まりほ指摘）
+      form.dataset.chat = '1';
+      form.querySelector('button[type=submit]').textContent = q ? 'この内容で見積もりを送り直す' : 'この内容で見積もりを送る';
+      form.querySelector('.quote-error').insertAdjacentHTML('beforebegin', '<p class="small">やり取りの欄に出ます。お客様にはメールでもお知らせします。</p>');
       // 質問は「質問を送る」で聞くので、見積もりの中の質問欄は出さない（2026-12-04 まりほ「2つあるとわけわからん」）。
       // 前の見積もりに質問が入っているときだけは出す（見えないまま送り直さないように）
       if (!questions.length) {

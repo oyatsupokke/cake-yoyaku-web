@@ -728,6 +728,8 @@ function renderChat(o, list) {
         c.append(el('span', 'chat-tag est', `お見積もり${e.h.revision > 1 ? `（${e.h.revision}回目）` : ''}`),
           el('span', cur ? 'chat-st' : 'chat-st gray', cur ? (o.review_state === 'quoted' ? '上の「お見積もり」でご確認ください' : '') : '古い見積もり'));
         if (e.h.message) c.append(el('p', 'chat-opts', e.h.message));
+        // 古い見積もりにも「仕上がりの条件・補足」を出す（今の見積もりは上の見積もり欄に出ている・2026-12-15）
+        if (!cur && e.h.note) c.append(el('p', 'chat-opts', `仕上がりの条件・補足：\n${e.h.note}`));
         if (e.h.amount != null) { const l = el('div', 'chat-line chat-sum'); l.append(el('span', null, '税込総額'), el('span', null, yen(e.h.amount))); c.append(l); }
         row.append(c);
       } else {
@@ -864,6 +866,7 @@ function renderQuoteHistory(history, list) {
     li.append(el('span', 'qh-when', when), el('span', 'qh-title', title));
     const note = h.kind === 'quote' ? h.message : h.kind === 'change' ? h.comment : null;
     if (note) li.append(el('span', 'qh-note', `「${note}」`));
+    if (h.kind === 'quote' && h.note) li.append(el('span', 'qh-note', `仕上がりの条件・補足：${h.note}`));
     ol.append(li);
   }
   box.append(ol);

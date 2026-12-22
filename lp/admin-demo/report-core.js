@@ -47,6 +47,20 @@ globalThis.BookingReport = (() => {
     }
     return [...groups.values()].sort((a, b) => a.date.localeCompare(b.date) || a.product.localeCompare(b.product, "ja") || a.size.localeCompare(b.size, "ja", {numeric:true}));
   }
+  // 会計の状態と、まだ受け取っていない金額（2026-12-22 まりほ要望「会計済みかどうかCSVに入れて」）。
+  // 金額の数え方は admin.js の storeDue と同じ：見積もり（なければ合計）− 事前払い − 店頭で受け取った分
+  function payment(order) {
+    if (order.status === "canceled") return {label: "キャンセル", due: ""};
+    if (["requested", "quoted"].includes(order.review_state)) return {label: "金額未確定", due: ""};
+    const prepaid = Number(order.paid_amount || 0);
+    const store = order.store_paid_at ? Number(order.store_paid_amount || 0) : 0;
+    const total = order.quote?.amount ?? order.total_amount;
+    if (total == null) return {label: prepaid + store > 0 ? "一部会計済" : "未会計", due: ""};
+    const due = Math.max(Number(total) - prepaid - store, 0);
+    if (due > 0) return {label: prepaid + store > 0 ? "一部会計済" : "未会計", due};
+    if (prepaid + store <= 0) return {label: "お支払いなし", due: 0};
+    return {label: prepaid > 0 && store > 0 ? "会計済（事前払い＋店頭）" : prepaid > 0 ? "会計済（事前払い）" : "会計済（店頭）", due: 0};
+  }
   // Excelで開けるUTF-8 BOM。顧客入力を数式として実行させない。
   function csv(table) {
     return "\uFEFF" + table.map(row => row.map(value => {
@@ -65,7 +79,7 @@ globalThis.BookingReport = (() => {
       const page = await get(`/rest/v1/orders?tenant_id=eq.${encodeURIComponent(tenant)}` +
         `&pickup_date=gte.${from}&pickup_date=lte.${to}&order=id.asc` +
         (after === null ? "" : `&id=gt.${encodeURIComponent(after)}`) +
-        `&select=id,order_number,created_at,pickup_date,pickup_slot_label,status,review_state,total_amount,quote:order_quotes!orders_current_quote_id_fkey(description,amount),customer_name,customer_phone,order_items!order_items_order_id_fkey(*,order_item_options!order_item_options_order_item_id_fkey(*)),order_answers!order_answers_order_id_fkey(*)&limit=500`);
+        `&select=id,order_number,created_at,pickup_date,pickup_slot_label,status,review_state,total_amount,paid_amount,store_paid_at,store_paid_amount,quote:order_quotes!orders_current_quote_id_fkey(description,amount),customer_name,customer_phone,order_items!order_items_order_id_fkey(*,order_item_options!order_item_options_order_item_id_fkey(*)),order_answers!order_answers_order_id_fkey(*)&limit=500`);
       if (!Array.isArray(page)) throw new Error("予約データを取得できませんでした");
       if (!page.length) break;
       const last = String(page[page.length - 1].id);
@@ -78,5 +92,5 @@ globalThis.BookingReport = (() => {
     return orders.sort((a, b) => String(a.pickup_date).localeCompare(String(b.pickup_date)) ||
       (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0));
   }
-  return {norm, productKey, answers, options, rows, summary, csv, fetchOrders, compareReceived, receivedLabel};
+  return {norm, productKey, answers, options, rows, summary, payment, csv, fetchOrders, compareReceived, receivedLabel};
 })();

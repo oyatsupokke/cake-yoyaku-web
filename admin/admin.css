@@ -65,6 +65,7 @@
 .st-in_production { background: #e3f0ff; color: #2f6fbd; }
 .st-completed { background: #e6f6e8; color: #2e8b3d; }
 .st-canceled { background: #eee; color: #888; }
+.st-plate { background: #7a4300; color: #fff; }
 .st-mailfail { background: #fff3d6; color: #a76a00; }
 .mail-delivery-item { margin-bottom: 16px; overflow-wrap: anywhere; }
 .mail-delivery-item p { margin: 6px 0; }

@@ -474,6 +474,16 @@ $("bulk-confirm-btn").onclick = async () => {
 const staffNoteBadge = (o) => (o.staff_note || "").trim()
   ? `<span class="status-badge st-note" title="${esc((o.staff_note || "").trim().slice(0, 80))}">📝 メモ</span>` : "";
 
+/* 追加のプレート（2026-12-29 まりほ「予約一覧であるかどうかが分かりづらい」）。選択肢の名前で見分ける
+ * （例「メッセージプレート追加」「2枚目のプレート」）。1枚目のプレートだけの予約には出さない */
+const EXTRA_PLATE = /プレート.*追加|(追加|2枚目).*プレート/;
+function extraPlateBadge(o) {
+  const n = (o.order_items || []).flatMap((i) => i.order_item_options || [])
+    .filter((op) => EXTRA_PLATE.test(String(op.option_name_snapshot || "").normalize("NFKC")))
+    .reduce((sum, op) => sum + (op.quantity || 1), 0);
+  return n ? `<span class="status-badge st-plate">プレート追加${n > 1 ? ` ×${n}` : ""}</span>` : "";
+}
+
 /* ---------- 並び順（2026-10-13 まりほ要望「予約が入った順に並べたい。どこまで仕込んだか分からなくなる」） ----------
  * 「受取時間順」（従来）か「予約が入った順」（受付日時→予約番号）。予約・製造の一覧と製造カードの印刷、
  * 集計・CSVの受取リストに効く。製造数の表（台数）は並び順に関係しない。選んだ順はこの端末に覚え、両方の画面でそろえる。 */
@@ -561,6 +571,7 @@ function renderPickup() {
         <span class="pay-badges">${prepayBadge(o)}${storePaidBadge(o)}</span>
         ${(o.order_images || []).length ? `<button type="button" class="status-badge st-image photo-badge" aria-label="お客様の添付画像を見る（${o.order_images.length}枚）">📷${o.order_images.length}</button>` : ""}
         ${o.mail_failed ? `<span class="status-badge st-mailfail">メール未送信</span>` : ""}
+        ${extraPlateBadge(o)}
         ${staffNoteBadge(o)}
       </div>
       ${o.status === "new" && !reviewPending(o) && !awaitingPay(o) ? '<div class="order-actions"><button type="button" class="pill confirm-order-btn">→ 確認済にする</button></div>' : ''}

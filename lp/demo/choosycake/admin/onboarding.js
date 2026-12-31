@@ -48,14 +48,21 @@
       one(`/rest/v1/pickup_time_slots?tenant_id=eq.${t}&is_active=eq.true&is_delivery=is.false&select=id&limit=1`),
       one(`/rest/v1/products?tenant_id=eq.${t}&is_published=eq.true&deleted_at=is.null&select=id&limit=1`),
       one(`/rest/v1/orders?tenant_id=eq.${t}&select=id&limit=1`),
-      api("GET", `/rest/v1/tenants?id=eq.${t}&select=cancel_policy,tokushoho,billing_status,trial_ends_at,subdomain,trial_tested_at`).then((r) => r[0] || {}),
+      api("GET", `/rest/v1/tenants?id=eq.${t}&select=cancel_policy,tokushoho,billing_status,trial_ends_at,subdomain,trial_tested_at,delivery_settings,stripe_account_id,stripe_charges_enabled,reservation_plan`).then((r) => r[0] || {}),
     ]);
     const status = tenant.billing_status || "exempt";
     const trialOpen = status === "setup_trial";   // お試しに期限なし（2026-10-22）
+    const lite = tenant.reservation_plan === "lite";
+    const shipping = !lite && !slots && !!tenant.delivery_settings?.enabled;
     const list = [
-      { key: "pickup", title: "受取時間を決める", time: "約5分",
-        why: "お客様が選べる受取の時間です。これが無いと商品を公開できません。同じ画面で定休日・締切も確認します。",
-        done: slots, label: "受取時間の設定へ", go: () => openSettings("settings-pickup") },
+      // 配送だけの店は受取時間が要らない（2026-12-30）。配送をオンにしたら、残りは Stripe をつなぐこと
+      shipping
+        ? { key: "pickup", title: "カード払い（Stripe）をつなぐ", time: "約15分",
+          why: "配送のご注文は、お客様がカードなどで先に支払います。お店の情報と振込先の口座を登録してください（確認に数日かかることがあります。待っている間に、次の「ケーキの登録」へ進めます）。",
+          done: slots || !!(tenant.stripe_charges_enabled && tenant.stripe_account_id), label: "カード払いの設定へ", go: () => openSettings("settings-card") }
+        : { key: "pickup", title: lite ? "受取時間を決める" : "受取時間（配送だけのお店は、配送の設定）を決める", time: "約5分",
+          why: `お客様が選べる受取の時間です。これが無いと商品を公開できません。同じ画面で定休日・締切も確認します。${lite ? "" : "店頭でのお渡しが無く配送だけのお店は、受取時間のかわりに、その少し下の「配送」を設定してください。"}`,
+          done: slots, label: "受取時間の設定へ", go: () => openSettings("settings-pickup") },
       { key: "product", title: "ケーキを1つ登録して公開する", time: "約10分",
         why: "まずは一番よく出るケーキを1つだけ。サイズと価格まで入れて「公開」にします。2つ目からは「この商品をコピー」が早いです。",
         // 予約が1件でもある店は稼働中（季節の入れ替えで全商品を非公開にしていても案内に戻さない）

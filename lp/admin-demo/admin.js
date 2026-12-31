@@ -35,7 +35,7 @@ const STATUS = {
 const REVIEW = {requested:"追加希望・確認待ち",quoted:"見積もり・承諾待ち",accepted:"追加希望・承諾済み"};
 const reviewPending = o => ['requested','quoted'].includes(o.review_state);
 // 配送・店頭受取の「カード払いのみ」の店の、注文直後の支払い待ち（払われると確定・30分で自動取り消し）。確認済にするのは払われてから
-const awaitingPay = o => o.payment_status !== "paid" && (o.fulfillment === "delivery" || (o.card_required && !!o.payment_due_at));
+const awaitingPay = o => o.payment_status !== "paid" && (o.fulfillment === "delivery" || o.card_required) && !!o.payment_due_at;
 // コンビニ払い・銀行振込を選んで入金待ちの支払い（2026-12-08）。無ければ null
 const laterPay = o => o.status === "canceled" || o.payment_status === "paid" ? null
   : (o.order_payments || []).find((p) => p.status === "pending" && p.awaiting_since) || null;
@@ -47,7 +47,7 @@ const laterPayText = (p) => {
 const laterPayBadge = (o) => {
   const p = laterPay(o);
   const required = o.fulfillment === "delivery" || o.card_required;
-  return p ? `<span class="status-badge st-unpaid" title="お客様が${LATER_NAME[p.method] || "後払い"}を選びました。${required ? "期限までに入金があると確定します（期限を過ぎると自動で取り消し）" : "期限までに入金がなければ店頭払いのままです"}">${esc(laterPayText(p))}</span>` : "";
+  return p ? `<span class="status-badge st-unpaid" title="お客様が${LATER_NAME[p.method] || "後払い"}を選びました。${o.payment_due_at ? "期限までに入金があると確定します（期限を過ぎると自動で取り消し）" : required ? "入金があると支払い済みになります（期限を過ぎたら、お客様が確認ページから払い直します）" : "期限までに入金がなければ店頭払いのままです"}">${esc(laterPayText(p))}</span>` : "";
 };
 
 const state = { session: null, tenantId: null, tenantName: "", date: null, orders: [], tab: "calendar",
@@ -740,7 +740,8 @@ function fillOrderBody(el, o) {
     row("お届け日", `${o.delivery_date} ${o.delivery_time || "指定なし"}（発送日 ${o.pickup_date}）`);
     row("お届け先", `〒${o.ship_postal_code || ""} ${o.ship_prefecture || ""}${o.ship_address || ""}`);
     row("お届け先のお名前", `${o.ship_name || ""} 様（${o.ship_phone || ""}）`);
-    row("送料", yen(o.shipping_fee || 0));
+    // 見積もりの途中は、送料は見積もりの内訳に出ている（承諾されるとここに入る）
+    if (!(o.review_state === "quoted")) row("送料", yen(o.shipping_fee || 0));
   }
   const phone = String(o.customer_phone ?? "");
   const tel = phone.replace(/[^0-9+*#,;]/g, "");
@@ -761,9 +762,9 @@ function fillOrderBody(el, o) {
     if (o.fulfillment !== "delivery")
       row("当日のお支払い", p.over > 0 ? `なし（${yen(p.over)} の返金が必要）` : p.due > 0 ? `${yen(p.due)}（差額）` : "なし");
   } else {
-    row("支払い", laterPay(o) ? `${laterPayText(laterPay(o))}・${o.fulfillment === "delivery" || o.card_required ? "期限までに入金がなければ自動で取り消し" : "入金がなければ店頭払い"}` :
-      o.fulfillment === "delivery" || (o.card_required && o.payment_due_at) ? (o.status === "canceled" ? "お支払いなし（期限切れで取り消し）" : "支払い待ち（カードなど）") :
-      o.card_required ? (o.status === "canceled" ? "お支払いなし" : "カード払い（まだ払われていません・お客様が確認ページから払います）") :
+    row("支払い", laterPay(o) ? `${laterPayText(laterPay(o))}・${o.payment_due_at ? "期限までに入金がなければ自動で取り消し" : o.fulfillment === "delivery" || o.card_required ? "入金がなければ、お客様が確認ページから払い直します" : "入金がなければ店頭払い"}` :
+      (o.fulfillment === "delivery" || o.card_required) && o.payment_due_at ? (o.status === "canceled" ? "お支払いなし（期限切れで取り消し）" : "支払い待ち（カードなど）") :
+      o.fulfillment === "delivery" || o.card_required ? (o.status === "canceled" ? "お支払いなし" : reviewPending(o) ? "事前のお支払い（お見積もりの承諾後に、お客様が確認ページから払います）" : "カード払い（まだ払われていません・お客様が確認ページから払います）") :
       (o.payment_method === "store" ? "店頭払い" : o.payment_method) +
       (legacyOrder(o) ? "（旧フォームでのお支払い済みかは未照合）" : ""));
   }
@@ -1052,6 +1053,9 @@ function deliveryBadges(o) {
   const [, m, d] = String(o.delivery_date || "").split("-").map(Number);
   return `<span class="status-badge st-delivery" title="配送のご予約。一覧の日付は発送日です">🚚 配送・お届け ${m}/${d} ${esc(o.delivery_time || "")}</span>` +
     (laterPay(o) ? laterPayBadge(o)
+      : reviewPending(o) ? ""   // 見積もりの途中（承諾のあとに払う・2026-12-30）
+      : o.payment_status !== "paid" && o.status !== "canceled" && !o.payment_due_at
+        ? `<span class="status-badge st-unpaid" title="お見積もりは承諾済み。お客様が予約の確認ページから払います（期限なし）。払われるまで発送しないでください">カード未払い</span>`
       : o.payment_status !== "paid" && o.status !== "canceled" ? `<span class="status-badge st-unpaid" title="お客様がカードなどで支払うと確定します。30分で払われなければ自動で取り消されます">支払い待ち</span>` : "");
 }
 function prepayBadge(o) {
@@ -1478,7 +1482,10 @@ function renderQuoteEditor(el,o) {
     el.appendChild(box);
     return;
   }
-  const requote = o.review_state === 'accepted' && !!q && ['new', 'confirmed', 'in_production'].includes(o.status);
+  // 払ったあとの配送は金額を変えられない（差額を受け取る場所が無い）。キャンセル＝返金して入れ直す
+  const shipPaid = o.fulfillment === 'delivery' && o.payment_status === 'paid';
+  if (shipPaid && o.review_state === 'accepted' && o.status !== 'canceled') box.append(mk('p', 'small', 'お支払い済みの配送のご予約は、内容・金額を変えられません。変えるときは、キャンセル（返金）して入れ直してください。'));
+  const requote = o.review_state === 'accepted' && !!q && !shipPaid && ['new', 'confirmed', 'in_production'].includes(o.status);
   if ((reviewPending(o) && o.status !== 'canceled') || requote) {
     // 承諾済みの作り直し：確定した内訳（回答で足された金額も1行ずつ）をもとに直す。質問は入れ直す
     const seed = !requote ? q : pend || {
@@ -1493,13 +1500,17 @@ function renderQuoteEditor(el,o) {
     const form = document.createElement('form'); form.className = 'quote-form';
     const first = (o.order_items || [])[0];
     const base = first ? `${first.product_name_snapshot || 'ケーキ'} ${first.variant_label_snapshot || ''}（予約時の選択分）`.replace(/\s+（/, '（') : '予約時の選択分';
-    const items = Array.isArray(seed?.items) && seed.items.length ? seed.items : [{ label: base, amount: o.total_amount }];
+    const ship = o.fulfillment === 'delivery';   // 配送の見積もりは送料込み。「送料」の行は消せない（サーバーも確かめる・2026-12-30）
+    const items = Array.isArray(seed?.items) && seed.items.length ? seed.items
+      : ship ? [{ label: base, amount: o.total_amount - (o.shipping_fee || 0) }, { label: '送料', amount: o.shipping_fee || 0 }]
+      : [{ label: base, amount: o.total_amount }];
     const questions = Array.isArray(seed?.questions) ? seed.questions : [];
     form.innerHTML = `<p class="qv-title">${requote ? '内容・金額を変更して、お見積もりを送り直す' : q ? 'お見積もりを作り直して送る' : 'お見積もりを作って送る'}</p><p>${requote
         ? 'お客様がもう一度承諾するまで、ご予約は前に確定した内容と金額のままです（製造数もそのまま）。承諾されると、新しい内容と金額に置き換わります。'
         : '追加希望を確認し、内訳と税込総額をお客様へ提示します。承諾前も枠は仮押さえ中です。回答期限が過ぎても自動キャンセルされません。'}</p>
       <p class="field-label">お見積もりの内訳（1行ずつ・税込）</p>
       <div class="qi-rows"></div>
+      ${ship ? '<p class="small">送料は「送料」の行で変えられます（大きいケーキは高くする・送料無料は 0 にするなど）。</p>' : ''}
       <button type="button" class="btn-secondary qi-add">＋ 行を足す</button>
       <p class="qi-total"></p>
       <label class="field">お客様へのひとこと（任意）<textarea class="quote-shopmsg" rows="2" maxlength="1000" placeholder="例：ハイビスカスを1輪にして調整しました">${esc(seed?.shop_message || '')}</textarea></label>
@@ -1511,11 +1522,16 @@ function renderQuoteEditor(el,o) {
       <button class="btn-primary" type="submit">${requote ? '変更後の見積もりをメールで案内' : q ? '見積もりを更新してメールで案内' : '見積もりをメールで案内'}</button><p class="quote-error error" role="status"></p>`;
     const rows = form.querySelector('.qi-rows'), qlist = form.querySelector('.qq-list');
     const total = () => [...rows.querySelectorAll('.qi-row')].reduce((n, r) => n + (Number(r.querySelector('.qi-amount').value) || 0), 0);
-    const showTotal = () => { form.querySelector('.qi-total').textContent = `ケーキ全体の税込総額：${yen(total())}`; };
+    const showTotal = () => { form.querySelector('.qi-total').textContent = `${ship ? '税込総額（送料込み）' : 'ケーキ全体の税込総額'}：${yen(total())}`; };
     const addRow = (it = { label: '', amount: '' }) => {
       const r = document.createElement('div'); r.className = 'qi-row';
       r.innerHTML = `<input class="qi-label" maxlength="100" placeholder="品名（例：うさぎのマジパン2体）" value="${esc(it.label)}"><input class="qi-amount" type="number" step="1" inputmode="numeric" placeholder="金額（なしも可）" value="${esc(it.amount ?? '')}"><button type="button" class="qi-del" aria-label="この行を消す">×</button>`;
       r.querySelector('.qi-amount').oninput = showTotal;
+      if (ship && String(it.label).trim() === '送料' && !rows.querySelector('.qi-ship')) {
+        r.classList.add('qi-ship');
+        r.querySelector('.qi-label').readOnly = true; r.querySelector('.qi-amount').placeholder = '送料（無料は 0）';
+        r.querySelector('.qi-del').style.visibility = 'hidden';
+      }
       r.querySelector('.qi-del').onclick = () => { r.remove(); showTotal(); };
       rows.append(r);
     };
@@ -1597,6 +1613,7 @@ function renderQuoteEditor(el,o) {
         if (choices && (choices.length < 2 || choices.some(c => !c.label || (c.amount && !/^-?\d+$/.test(c.amount))))) { err.textContent = '選んでもらう質問は選択肢を2つ以上・金額は整数で入れてください'; return; }
         qs.push({ text, type, image_url: d.dataset.imageUrl || null, choices: choices && choices.map(c => ({ label: c.label, amount: Number(c.amount || 0) })) });
       }
+      if (ship && !its.some(it => it.label === '送料' && it.amount !== '')) { err.textContent = '送料を入れてください（送料無料は 0）'; return; }
       const itemsOut = its.map(it => ({ label: it.label, amount: it.amount === '' ? null : Number(it.amount) }));
       const amount = itemsOut.reduce((n, it) => n + (it.amount || 0), 0);
       const description = form.querySelector('.quote-description').value.trim();

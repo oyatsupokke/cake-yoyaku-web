@@ -454,7 +454,7 @@ function payChoice() {
  * 判定する。カレンダーは fn_get_delivery_availability（発送日の空きを地域の日数だけずらしたもの）。
  * 選択肢の「選べない日」などの判定は発送日で行うので、state.sel.date には発送日を入れ、
  * お届け日は state.sel.deliveryDate に持つ。送料の正本はサーバー（ここの計算は表示用）。
- * 店のStripeがつながっていない店・代行登録・内容変更・テスト予約では出さない（MVP）。 */
+ * 店のStripeがつながっていない店・代行登録・内容変更では出さない（テスト予約では、つなぐ前でも出る・2026-12-30）。 */
 const DELIVERY_REGIONS = [
   ["hokkaido", ["北海道"]], ["kita_tohoku", ["青森県", "岩手県", "秋田県"]],
   ["minami_tohoku", ["宮城県", "山形県", "福島県"]],
@@ -469,7 +469,7 @@ const DELIVERY_REGIONS = [
 const REGION_EXTRA_DEFAULT = { hokkaido: 1, okinawa: 1 };
 const prefRegion = (pref) => DELIVERY_REGIONS.find(([, ps]) => ps.includes(pref))?.[0] || null;
 function deliverySettings() {
-  return (!STAFF_MODE && !EDIT_MODE && !TRIAL_MODE && !EDITOR_PREVIEW && state.tenant?.delivery_settings?.enabled)
+  return (!STAFF_MODE && !EDIT_MODE && !EDITOR_PREVIEW && state.tenant?.delivery_settings?.enabled)
     ? state.tenant.delivery_settings : null;
 }
 // 商品は「店頭受取」か「配送」のどちらか（2026-11-09 まりほ決定：配送の商品は配送用に別に作る）。開発中の "both" は店頭受取として扱う
@@ -574,7 +574,8 @@ function renderFulfill() {
   if (isDelivery()) {
     pay.dataset.saved ??= pay.innerHTML;
     pay.classList.remove("pay-choice");
-    pay.innerHTML = "お支払い方法：<strong>事前のお支払い</strong>（カードなど。ご注文のあと、お支払い画面に進みます。30分以内にお支払いください）";
+    pay.innerHTML = "お支払い方法：<strong>事前のお支払い</strong>（カードなど。ご注文のあと、お支払い画面に進みます。30分以内にお支払いください）" +
+      (state.sel.product?.option_groups?.some((g) => g.options?.some((o) => o.requires_review)) ? "<br>お見積もりが必要な内容を選んだ場合は、お見積もりの承諾後にお支払いいただきます。" : "");
   } else if (pay.dataset.saved != null) {
     pay.innerHTML = pay.dataset.saved;
     delete pay.dataset.saved;
@@ -3718,11 +3719,12 @@ function renderConfirm() {
   $("btn-submit").textContent = review && !TRIAL_MODE ? "この内容で見積もりを依頼する" : SUBMIT_LABEL;
   document.querySelector("#view-confirm .preview-note").textContent = review
     ? "追加希望の対応内容と金額をお店が確認します。この送信では予約は確定しません。お見積もりへの承諾後に確定します。"
+    : TRIAL_MODE ? "テスト予約です。予約は保存されず、お支払いもありません。"
     : STAFF_MODE ? "内容を確認のうえ登録してください。" : EDIT_MODE ? "内容を確認のうえ変更を確定してください。"
     : isDelivery() ? "「お支払いへ進む」を押すとお支払い画面に進みます。お支払いが済んだ時点でご注文が確定します。"
     : cardRequired() ? "「お支払いへ進む」を押すとお支払い画面に進みます。お支払いが済んだ時点でご予約が確定します。"
     : "この内容で注文すると、ご注文が確定します。";
-  if ((isDelivery() || cardRequired()) && !review) $("btn-submit").textContent = "お支払いへ進む";
+  if ((isDelivery() || cardRequired()) && !review && !TRIAL_MODE) $("btn-submit").textContent = "お支払いへ進む";
   // 確認画面で止めて「予約したつもり」になる人がいるので、まだ終わっていないことを赤字で出す
   const doneWord = TRIAL_MODE ? "これはお試しのテスト予約です（予約は保存されません）。"
     : review ? "まだお見積もりの依頼は送信されていません。" : STAFF_MODE ? "まだ登録されていません。"
@@ -3794,7 +3796,8 @@ function renderConfirm() {
   if ($("cust-address") && $("cust-address").value.trim())
     row("ご住所", `${$("cust-postal").value.trim()} ${$("cust-address").value.trim()}`.trim());
   if (isDelivery()) row("送料", yen(shippingFee()));
-  row("お支払い", isDelivery() ? "事前のお支払い（このあとお支払い画面に進みます。30分以内にお支払いがないと、ご注文は取り消されます）"
+  row("お支払い", isDelivery() ? review ? "事前のお支払い（お見積もりの承諾後に、ご予約の確認ページからお支払いいただきます）"
+    : "事前のお支払い（このあとお支払い画面に進みます。30分以内にお支払いがないと、ご注文は取り消されます）"
     : cardRequired() ? (review ? "事前のお支払い（お見積もりの承諾後に、ご予約の確認ページからお支払いいただきます）"
       : "事前のお支払い（このあとお支払い画面に進みます。30分以内にお支払いがないと、ご予約は取り消されます）")
     : payChoice() !== "card" ? "店頭でのお支払い"
@@ -3904,8 +3907,9 @@ $("btn-submit").onclick = async () => {
     $("done-number").textContent = `No.${r.order_number}`;
     $("done-total").textContent = yen(r.total_amount);
     const [y, m, d] = (payload.p.pickup_date || payload.p.delivery_date).split("-");
+    const slotText = pending?.slotLabel || s.slot?.label || "";   // 配送のテスト予約には受取時間が無い
     $("done-pickup").textContent =
-      `${y}年${+m}月${+d}日 ${pending?.slotLabel || s.slot.label} に${state.tenant.name}でお渡しします。` +
+      `${y}年${+m}月${+d}日 ${slotText} に${state.tenant.name}でお渡しします。` +
       (STAFF_EDIT ? (r.notified ? "「確認済」のまま変更しました。お客様に変更のご案内をお送りします。"
                                : "「確認済」のまま変更しました（お客様へのご案内は送っていません）。")
        : EDIT_MODE ? "変更後の内容で確認メールをお送りします。"
@@ -3924,7 +3928,12 @@ $("btn-submit").onclick = async () => {
       $("view-done").querySelector(".done-emoji").classList.add("hidden");
       $("done-total").textContent = yen(r.total_amount) + "［選択分・追加希望分は未確定］";
       if (r.card_required) $("done-total").parentElement.lastChild.textContent = "（お見積もりの承諾後に事前のお支払い）";
-      $("done-pickup").textContent = `${y}年${+m}月${+d}日 ${pending?.slotLabel || s.slot.label} の受取希望として受け付けました。対応内容と金額をご案内します。専用ページで承諾すると予約が確定します。`;
+      $("done-pickup").textContent = `${y}年${+m}月${+d}日 ${slotText} の受取希望として受け付けました。対応内容と金額をご案内します。専用ページで承諾すると予約が確定します。`;
+      if (payload.p.delivery_date) {   // 配送のフルオーダー（2026-12-30）
+        $("done-total").textContent = yen(r.total_amount) + "［選択分と送料・追加希望分は未確定］";
+        $("done-total").parentElement.lastChild.textContent = "（お見積もりの承諾後に事前のお支払い）";
+        $("done-pickup").textContent = `${fmtJpDate(payload.p.delivery_date)} ${payload.p.delivery_time} のお届け希望として受け付けました。対応内容と金額（送料込み）をご案内します。専用ページで承諾すると予約が確定し、お支払いに進めます。`;
+      }
     }
     if (r.payment_required && !TRIAL_MODE) {   // テスト予約は保存されないので支払いの案内を出さない
       // 配送・カード払いのみの店：お支払いが済むまで予約は確定しない。予約確認ページ経由でカードのお支払い画面へ
@@ -3936,7 +3945,7 @@ $("btn-submit").onclick = async () => {
           "30分以内にお支払いいただくと、ご注文が確定し確認メールをお送りします。お支払いがない場合、ご注文は自動で取り消されます。";
       } else {
         $("done-total").parentElement.lastChild.textContent = "（事前のお支払い）";
-        $("done-pickup").textContent = `${y}年${+m}月${+d}日 ${pending?.slotLabel || s.slot.label} の受取で承りました。` +
+        $("done-pickup").textContent = `${y}年${+m}月${+d}日 ${slotText} の受取で承りました。` +
           "30分以内にお支払いいただくと、ご予約が確定し確認メールをお送りします。お支払いがない場合、ご予約は自動で取り消されます。";
       }
     }
@@ -4028,7 +4037,7 @@ $("btn-submit").onclick = async () => {
     let pending = false;
     try { pending = RETRY_ENABLED && !!retryStore().pending(); } catch { /* storage unavailable */ }
     btn.textContent = pending ? "もう一度送信する" : requiresReview() && !TRIAL_MODE ? "この内容で見積もりを依頼する"
-      : (isDelivery() || cardRequired()) ? "お支払いへ進む" : SUBMIT_LABEL;
+      : (isDelivery() || cardRequired()) && !TRIAL_MODE ? "お支払いへ進む" : SUBMIT_LABEL;
     $("btn-back").disabled = pending;
   }
 };
